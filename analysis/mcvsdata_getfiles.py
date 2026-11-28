@@ -70,33 +70,35 @@ def getfiles_run3( filedir, includelist ):
     mcdirdict['2023']               = ''
     mcdirdict['2023combined']       = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Summer23MiniAODv4-130X_mcRun3_2023_realistic_v14-v2'
     
-    # get MC samples for 2024
-    mcdirdict['2024']               = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
+    # get MC samples for 2024 (inclusive DY, Winter24; shared with 2025/2026 via the lumi-weighted hash split).
+    # Until 2026-11-28 this was the RunIII2024Summer24 'Bin-MLL-50-PTLL-100' sample, a pT(ll) > 100 GeV slice.
+    # Note: Winter24 was generated with <nTrueInt> ~ 62, so pileup/2024-2026 use its own profile (make_pileup.py).
+    mcdirdict['2024']               = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
     
-    mcdirdict['2024C']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
-    mcdirdict['2024D']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
-    mcdirdict['2024E']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
-    mcdirdict['2024F']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
-    mcdirdict['2024G']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
-    mcdirdict['2024H']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
-    mcdirdict['2024I']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
+    mcdirdict['2024C']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2024D']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2024E']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2024F']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2024G']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2024H']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2024I']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
     
     # get MC samples for 2025 (2024 MC sample, lumi-weighted hash split, see get_mc_split_info)
-    mcdirdict['2025']               = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
+    mcdirdict['2025']               = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
     
-    mcdirdict['2025B']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
-    mcdirdict['2025C']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
-    mcdirdict['2025D']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
-    mcdirdict['2025E']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
-    mcdirdict['2025F']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
-    mcdirdict['2025G']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
+    mcdirdict['2025B']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2025C']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2025D']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2025E']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2025F']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2025G']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
 
     # get MC samples for 2026 (2024 MC sample, lumi-weighted hash split, see get_mc_split_info)
-    mcdirdict['2026']               = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
+    mcdirdict['2026']               = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
 
-    mcdirdict['2026A']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
-    mcdirdict['2026B']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
-    mcdirdict['2026D']              = 'DYto2L-2Jets_Bin-MLL-50-PTLL-100_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v3'
+    mcdirdict['2026A']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2026B']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2026D']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
     
     datadirdict                     = {}
     

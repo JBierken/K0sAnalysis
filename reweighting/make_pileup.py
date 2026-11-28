@@ -1,7 +1,8 @@
 #!/usr/bin/env python
 from __future__ import print_function
-import os 
+import os
 import sys
+import glob
 import uproot
 import uproot3
 from uproot3_methods.classes import TH1
@@ -20,7 +21,51 @@ def get_args():
     return parser.parse_args()
 
 # -------------------------------------------------------------------------
+# Eras whose MC profile is taken from the simulation sample itself (sum of the ntuplizer's
+# 'nTrueInteractions' histograms over all files) instead of from a mixing config.
+# 2024-2026 all use (a split of) the inclusive Winter24 DY sample, which was generated with a much
+# higher pileup (<nTrueInt> ~ 62) than the Summer24 mix config (~ 45), and CMSSW has no 13.6 TeV
+# Winter24 mix config.
+NTUPLEDIR = '/pnfs/iihe/cms/store/user/jbierken/K0sAnalysis/NTuples/MINIAOD/sim/'
+mcSamples = {
+        '2024':     NTUPLEDIR + 'v2/DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2',
+        '2025':     NTUPLEDIR + 'v2/DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2',
+        '2026':     NTUPLEDIR + 'v2/DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2',
+        }
+
+def mix_profile(mixname):
+    # pileup profile (probabilities per integer number of interactions) of a SimGeneral mixing config
+    import importlib
+    mix     = importlib.import_module('SimGeneral.MixingModule.' + mixname).mix
+    values  = np.array([float(x) for x in mix.input.nbPileupEvents.probValue])
+    return values, np.arange(len(values)+1)
+
+def sample_profile(sampledir, histname='blackJackAndHookers/nTrueInteractions'):
+    # sum of the nTrueInteractions histograms of all ntuple files of a simulation sample
+    files   = sorted(glob.glob(os.path.join(sampledir, '**', '*.root'), recursive=True))
+    if len(files)==0: raise Exception('ERROR: no root files found in {}'.format(sampledir))
+    values, edges = None, None
+    for fname in files:
+        with uproot.open(fname) as f:
+            h = f[histname]
+            if values is None: values, edges = np.array(h.values(), dtype=np.float64), h.axis().edges()
+            else:              values += h.values()
+    print('Summed {} from {} files in {}: <nTrueInt> = {:.2f}'.format(histname, len(files), sampledir,
+          np.sum(0.5*(edges[1:]+edges[:-1])*values)/np.sum(values)))
+    return values, edges
+
+# -------------------------------------------------------------------------
 def make_pileup_mc(era,  base_dir=baseDir):
+    # MC profile taken from the simulation sample itself
+    if era in mcSamples:
+        values, edges = sample_profile(mcSamples[era])
+        hist    = TH1.from_numpy((values, edges))
+        path    = '{dir}/pileup/{era}/'.format(dir=base_dir, era=era)
+        os.system('mkdir -p {path}'.format(path=path))
+        with uproot3.recreate('{path}/mcPileup.root'.format(path=path)) as f:
+            f['pileup'] = hist
+        return
+
     # Get correct setup for each era
     # Run-2 UL
     if era == 'UL2016':
@@ -73,18 +118,7 @@ def make_pileup_mc(era,  base_dir=baseDir):
         from SimGeneral\
                 .MixingModule\
                 .mix_2023_25ns_RunIII2023Summer24_PoissonOOTPU_cfi import mix
-    elif era == '2024':
-        from SimGeneral\
-                .MixingModule\
-                .mix_2024_25ns_RunIII2024Summer24_PoissonOOTPU_cfi import mix
-    elif era == '2025':
-        from SimGeneral\
-                .MixingModule\
-                .mix_2024_25ns_RunIII2024Summer24_PoissonOOTPU_cfi import mix
-    elif era == '2026':     # 2026 is compared to (a split of) the 2024 MC sample
-        from SimGeneral\
-                .MixingModule\
-                .mix_2024_25ns_RunIII2024Summer24_PoissonOOTPU_cfi import mix
+    # 2024-2026: see mcSamples above (the Summer24 mix config no longer matches the MC sample)
     else:
         print('Unrecognized era', args.era)
         sys.exit(0)
@@ -128,11 +162,14 @@ def get_pileup(era, base_dir=baseDir): # code below taken from spark tnp
             '2024':         base_dir + '/pileup/data/run3/dataPileupHistogram-2024CDEFGHI_Golden-69200ub.root',
             '2025':         base_dir + '/pileup/data/run3/dataPileupHistogram-2025pp_Golden-69200ub.root',
             }
-    # Eras for which BRIL provides data/MC weights directly instead of a data profile.
-    # The weights must have been made against the MC profile in mcPileup[era] (checked below).
+    # Eras for which BRIL provides data/MC weights instead of a data profile: (weights file, mix config
+    # of the MC profile the weights were made against). The data profile is recovered as
+    # weights x reference MC profile (closure sum(w*mc_ref) = 1 is checked), and the ratio is then
+    # computed against the MC profile actually used (mcPileup[era]), like for the other eras.
     # 'PU' is nominal (69.2 mb), 'PUup'/'PUdown' are the +-4.6% min-bias cross-section variations.
     puWeights = {
-            '2026':         base_dir + '/pileup/data/run3/puWeights_2026pp_Golden_Summer24_25ns_69200ub_bril.histo.root',
+            '2026':         (base_dir + '/pileup/data/run3/puWeights_2026pp_Golden_Summer24_25ns_69200ub_bril.histo.root',
+                             'mix_2024_25ns_RunIII2024Summer24_PoissonOOTPU_cfi'),
             }
     mcPileup = {
             # Run-2
@@ -158,24 +195,32 @@ def get_pileup(era, base_dir=baseDir): # code below taken from spark tnp
         mc_pileup   /= sum(mc_pileup)
 
     if era in puWeights:
-        with uproot.open(puWeights[era]) as f:
-            pileup_edges    = f['PU'].axis(0).edges()
-            pileup_ratio    = np.array(f['PU'].values(), dtype=np.float64)
-        # closure: weights made against this MC profile satisfy sum(w * mc) = 1
-        n           = min(len(pileup_ratio), len(mc_pileup))
-        closure     = np.sum(pileup_ratio[:n] * mc_pileup[:n])
-        print('Closure of {} weights with {}: sum(w*mc) = {:.4f}'.format(era, mcPileup[era], closure))
+        wfile, refmix   = puWeights[era]
+        with uproot.open(wfile) as f:
+            data_edges  = f['PU'].axis(0).edges()
+            weights     = np.array(f['PU'].values(), dtype=np.float64)
+        ref, _          = mix_profile(refmix)
+        ref             = ref / np.sum(ref)
+        n               = min(len(weights), len(ref))
+        # closure: weights made against this reference MC profile satisfy sum(w * mc_ref) = 1
+        closure         = np.sum(weights[:n] * ref[:n])
+        print('Closure of {} weights with {}: sum(w*mc) = {:.4f}'.format(era, refmix, closure))
         if abs(closure - 1.) > 0.01:
-            raise Exception('ERROR: pileup weights for {} do not match the MC profile (closure {:.4f})'.format(era, closure))
+            raise Exception('ERROR: pileup weights for {} do not match the reference MC profile (closure {:.4f})'.format(era, closure))
+        data_pileup     = np.zeros(len(data_edges)-1)
+        data_pileup[:n] = weights[:n] * ref[:n]
+        data_pileup    /= np.sum(data_pileup)
     else:
         with uproot.open(dataPileup[era]) as f:
             data_edges  = f['pileup'].axis(0).edges()
             data_pileup = f['pileup'].values()
             data_pileup /= sum(data_pileup)
 
-        pileup_edges    = data_edges if len(data_edges) < len(mc_edges) else mc_edges
-        pileup_ratio    = [d/m if m else 1.0 for d, m in zip(
-                            data_pileup[:len(pileup_edges)-1], mc_pileup[:len(pileup_edges)-1])]
+    pileup_edges    = data_edges if len(data_edges) < len(mc_edges) else mc_edges
+    pileup_ratio    = [d/m if m else 1.0 for d, m in zip(
+                        data_pileup[:len(pileup_edges)-1], mc_pileup[:len(pileup_edges)-1])]
+    print('{}: data <PU> = {:.2f}, MC <PU> = {:.2f}'.format(era,
+          np.sum((np.arange(len(data_pileup))+0.5)*data_pileup), np.sum((np.arange(len(mc_pileup))+0.5)*mc_pileup)))
 
     hist    = TH1.from_numpy((np.array(pileup_ratio), np.array(pileup_edges)))
 
