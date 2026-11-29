@@ -79,10 +79,12 @@ const std::vector<PeriodBTagSettings> bTagSettingsTable = {
     { "run3",       "2022EE",       kRobustParT,    { 0.0614,   0.0499,   0.0897,     noWP   } },
     { "run3",       "2023",         kRobustParT,    { 0.0479,   0.0358,   0.0681,     noWP   } },
     { "run3",       "2023BPix",     kRobustParT,    { 0.048,    0.0359,   0.0683,     noWP   } },
-    { "run3",       "2024",         kUParT,         { noWP,     noWP,     noWP,       0.0246 } },
+    { "run3",       "2024",         kUParT,         { noWP,     0.0359,   noWP,       0.0246 } },
     { "run3",       "2025",         kUParT,         { noWP,     noWP,     noWP,       0.0246 } },
     { "run3",       "2026",         kUParT,         { noWP,     noWP,     noWP,       0.0246 } },
     // PLACEHOLDER: UParT SF for 2026               -> 2024 (UParT) values
+    // PLACEHOLDER: PNet 2024                       -> 2023BPix (PNet) value; only used to veto the 2024 Winter24 DY MC
+    //              (133X MiniAOD, no UParT scores) with "PNet", while 2024 data keeps the UParT veto (2026-11-29, temporary)
 };
 
 const PeriodBTagSettings& bTagSettings(const std::string& campaign, const std::string& year)

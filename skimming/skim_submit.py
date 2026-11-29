@@ -86,6 +86,8 @@ if __name__=='__main__':
   parser.add_argument(  '-n',       '--nfilesperjob',   default=5,                              type=int)
   parser.add_argument(              '--recoverytag',    default=None)
   parser.add_argument(              '--runmode',        default='condor',       choices=['local', 'condor'])
+  parser.add_argument(              '--vetotagger',     default=None,           choices=['DeepJet', 'PNet', 'RobustParT', 'UParT', 'default'],
+                        help='override the period default b-veto tagger (4th skimmer argument)')
   args = parser.parse_args()
 
   # check if samplelist exists
@@ -181,6 +183,7 @@ if __name__=='__main__':
   for inputstruct in inputfiles:
     print('  {} -> {}'.format(inputstruct['inputdir'], inputstruct['outputdir']))
   print('- Skimmer: '+args.skimmer)
+  print('- b-veto tagger: '+(args.vetotagger if args.vetotagger else 'period default'))
   print('- Estimated total number of jobs: '+str(int(ninputfiles/args.nfilesperjob)))
   print('Continue (y/n)?')
   go = input()
@@ -201,7 +204,7 @@ if __name__=='__main__':
     # loop over partitions
     for counter, partlist in enumerate(thisinputfiles):
         outputfile = os.path.join(thisoutputdir, 'skimmed_'+str(counter)+'.root')
-        allcmds.append(make_job_commands(args.skimmer, partlist, outputfile))
+        allcmds.append(make_job_commands(args.skimmer, partlist, outputfile, vetotagger=args.vetotagger))
 
   # run or submit the jobs
   if args.runmode=='local':
