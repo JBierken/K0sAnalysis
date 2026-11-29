@@ -6,7 +6,13 @@
 
 import sys
 import os
+import glob
+import shutil
+import filecmp
+import tempfile
 import argparse
+import subprocess
+import dedupv0
 
 
 if __name__=='__main__':
@@ -17,6 +23,8 @@ if __name__=='__main__':
     parser.add_argument('-o', '--outputfile',   default='selected.root')
     parser.add_argument('-v', '--version',      default='run2ul')
     parser.add_argument('-f', '--force',        default=False,      action='store_true')
+    parser.add_argument('--nodedup',            default=False,      action='store_true',
+                        help='do not remove duplicate events from the inputs before merging')
     args = parser.parse_args()
 
     # Define years to be merged together. --> Hardcoded for now, should be improved
@@ -293,15 +301,58 @@ if __name__=='__main__':
         })
 
 
-    for yeardir, eradirs in yeardict.items():
-        yeardir = os.path.join(args.filedir, yeardir)
-        # make output directory
-        if not os.path.exists(yeardir): os.makedirs(yeardir)
-        # make hadd command
-        cmd = 'hadd'
-        if args.force: cmd += ' -f'
-        cmd += ' {}'.format(os.path.join(yeardir, args.outputfile))
-        for eradir in eradirs:
-            cmd += ' {}*/*.root'.format(os.path.join(args.filedir, eradir))
-        # run hadd command
-        os.system(cmd)
+    # Merge in a temporary directory on local disk, then copy the result to the output directory
+    # and verify the copy (hadd writing straight onto /pnfs occasionally gave corrupt files, see CLAUDE.md).
+    # Unless --nodedup is given, every input file is first copied without duplicate events
+    # (dedupv0.py; CRAB 'rescheduled' jobs left duplicated events in some datasets). Duplicates come
+    # from a single CRAB task, so they are always within one per-PD input file.
+    workdir = tempfile.mkdtemp(prefix='mergeeras_', dir=os.environ.get('TMPDIR'))
+    deduped = {}        # input file -> deduplicated copy (inputs are shared between merge targets)
+    try:
+        for yeardir, eradirs in yeardict.items():
+            yeardir     = os.path.join(args.filedir, yeardir)
+            outputfile  = os.path.join(yeardir, args.outputfile)
+            if os.path.exists(outputfile) and not args.force:
+                print('WARNING: {} exists, skipping it (use -f to overwrite).'.format(outputfile))
+                continue
+            # find input files (same glob as before: '<eradir>*/*.root')
+            inputfiles  = []
+            missing     = []
+            for eradir in eradirs:
+                files   = sorted(glob.glob('{}*/*.root'.format(os.path.join(args.filedir, eradir))))
+                if len(files)==0: missing.append(eradir)
+                inputfiles += files
+            if len(missing)>0:
+                print('ERROR: no input files for {} (in {}); not merging {}.'.format(missing, args.filedir, outputfile))
+                continue
+            # remove duplicate events (files without duplicates are used as they are)
+            if not args.nodedup:
+                for f in inputfiles:
+                    if f in deduped: continue
+                    ndup = dedupv0.count_duplicates(f)
+                    if ndup is None:
+                        raise Exception('ERROR: no nimloth tree in {}, cannot check for duplicates'.format(f))
+                    if ndup==0:
+                        deduped[f] = f
+                        print('dedup {}: no duplicate events'.format(f))
+                    else:
+                        deduped[f] = os.path.join(workdir, 'dedup_{}.root'.format(len(deduped)))
+                        dedupv0.dedup_file(f, deduped[f])
+                inputfiles = [deduped[f] for f in inputfiles]
+            # merge locally, then copy and verify
+            merged      = os.path.join(workdir, 'merged.root')
+            cmd         = ['hadd', '-f', merged] + inputfiles
+            if subprocess.call(cmd)!=0:
+                raise Exception('ERROR: hadd failed for {}'.format(outputfile))
+            if not os.path.exists(yeardir): os.makedirs(yeardir)
+            for attempt in range(3):
+                shutil.copyfile(merged, outputfile)
+                if filecmp.cmp(merged, outputfile, shallow=False): break
+                print('WARNING: copy of {} does not match (attempt {}), retrying.'.format(outputfile, attempt+1))
+            else:
+                os.remove(outputfile)
+                raise Exception('ERROR: could not copy merged file to {}'.format(outputfile))
+            os.remove(merged)
+            print('Merged {} input files into {}'.format(len(inputfiles), outputfile))
+    finally:
+        shutil.rmtree(workdir, ignore_errors=True)
