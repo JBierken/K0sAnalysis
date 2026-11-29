@@ -354,6 +354,9 @@ if __name__=='__main__':
                 raise Exception('ERROR: hadd failed for {}'.format(outputfile))
             if not os.path.exists(yeardir): os.makedirs(yeardir)
             for attempt in range(3):
+                # /pnfs (dCache) files cannot be overwritten in place: remove the old one first
+                # (only reached with -f or on a retry, see the check above)
+                if os.path.exists(outputfile): os.remove(outputfile)
                 shutil.copyfile(merged, outputfile)
                 if filecmp.cmp(merged, outputfile, shallow=False): break
                 print('WARNING: copy of {} does not match (attempt {}), retrying.'.format(outputfile, attempt+1))
