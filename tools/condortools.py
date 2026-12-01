@@ -76,7 +76,7 @@ def initJobScript(name,
 def makeJobDescription(name, exe, argstring=None, 
                        stdout=None, stderr=None, log=None,
                        cpus=1, mem=1024, disk=10240, 
-                       proxy=None, jobflavour=None, queue='queue'):
+                       proxy=None, jobflavour=None, queue='queue', extra=None):
     ### create a single job description txt file
     # note: exe can for example be a runnable bash script
     # note: argstring is a single string containing the arguments to exe (space-separated)
@@ -108,9 +108,26 @@ def makeJobDescription(name, exe, argstring=None,
         # (not fully sure whether to put 'yes', 'no' or omit it completely)
         if jobflavour is not None:
             f.write('+JobFlavour = "{}"\n\n'.format(jobflavour))
+        # extra submit-file lines (e.g. stallHoldLines())
+        if extra is not None:
+            for line in extra: f.write('{}\n'.format(line))
+            f.write('\n')
 
         f.write('{}\n'.format(queue))
     print('makeJobDescription created {}'.format(fname))
+
+def stallHoldLines(hours=3, minefficiency=0.05):
+    ### submit-file lines that put a job on hold when it has been running for more than `hours`
+    # while using less than `minefficiency` CPU per wall-clock second (i.e. it is stuck, e.g. on a
+    # hung file read), so it shows up as held instead of occupying a slot for days.
+    # Inspect with 'condor_q -hold', then 'condor_rm' (or 'condor_release' to rerun it).
+    running = '(JobStatus == 2 && (time() - EnteredCurrentStatus) > {})'.format(int(hours*3600))
+    return ([
+        'periodic_hold = {} && (RemoteUserCpu + RemoteSysCpu) < {} * (time() - EnteredCurrentStatus)'.format(
+            running, minefficiency),
+        'periodic_hold_reason = "stalled: < {:.0f}% CPU after {} h running (hung I/O?)"'.format(
+            100*minefficiency, hours),
+    ])
 
 def _queueFrom(var, items):
     ### a single 'queue <var> from (...)' statement with one job per item.
@@ -188,7 +205,8 @@ def submitCommandsAsCondorJob(name, commands, stdout=None, stderr=None, log=None
                         home=None,
                         proxy=None,
                         cmssw_version=None,
-                        jobflavour=None):
+                        jobflavour=None,
+                        extra=None):
     ### submit a set of commands as a single job
     # commands is a list of strings, each string represents a single command (executable + args)
     # the commands can be anything and are not necessarily same executable or same number of args.
@@ -197,14 +215,16 @@ def submitCommandsAsCondorJob(name, commands, stdout=None, stderr=None, log=None
                         home=home,
                         proxy=proxy,
                         cmssw_version=cmssw_version,
-                        jobflavour=jobflavour)
+                        jobflavour=jobflavour,
+                        extra=extra)
 
 def submitCommandsAsCondorJobs(name, commands, stdout=None, stderr=None, log=None,
             cpus=1, mem=1024, disk=10240,
             home=None,
             proxy=None,
             cmssw_version=None,
-            jobflavour=None):
+            jobflavour=None,
+            extra=None):
     ### submit multiple sets of commands as jobs (one job per set)
     # commands is a list of lists of strings, each string represents a single command
     # the commands can be anything and are not necessarily same executable or number of args.
@@ -220,7 +240,7 @@ def submitCommandsAsCondorJobs(name, commands, stdout=None, stderr=None, log=Non
         # then make the job description
         makeJobDescription(name,shname,stdout=stdout,stderr=stderr,log=log,
                             cpus=cpus,mem=mem,disk=disk,proxy=proxy,
-                            jobflavour=jobflavour)
+                            jobflavour=jobflavour,extra=extra)
         # finally submit the job
         submitCondorJob(jdname)
 

@@ -12,6 +12,34 @@ sys.path.append('../')
 import tools.condortools as ct
 from mcvsdata_getfiles import getfiles
 CMSSW = '/user/jbierken/CMSSW_15_0_17'
+FILL_TIMEOUT = '24h'   # max run time of mcvsdata_fill.py in a job (timeout duration)
+
+
+def get_job_proxy(minhours=24):
+    ### copy the grid proxy to the (shared) home directory so that condor jobs can read their inputs
+    # over xrootd (mcvsdata_fill.py::open_input, GSI authentication). Condor's x509userproxy does not
+    # work here: jobs run in the submit directory and the proxy in the scratch dir is not visible.
+    # Returns the path of the copy, or None (jobs then read through the /pnfs mount, with a WARNING).
+    import shutil, subprocess
+    src = os.environ.get('X509_USER_PROXY', '/tmp/x509up_u{}'.format(os.getuid()))
+    if not os.path.exists(src):
+        print('WARNING: no grid proxy found ({}); jobs will read their inputs through the /pnfs mount,'.format(src)
+              + ' which can hang (run voms-proxy-init -voms cms -valid 192:00 first)')
+        return None
+    try:
+        timeleft = int(subprocess.check_output(['voms-proxy-info', '-file', src, '-timeleft']).decode().strip())
+    except Exception:
+        timeleft = -1
+    if timeleft < minhours*3600:
+        print('WARNING: grid proxy {} has only {:.1f} h left; jobs that start after it expires'.format(src, timeleft/3600.)
+              + ' will read through the /pnfs mount (renew with voms-proxy-init -voms cms -valid 192:00)')
+    dst = os.path.join(os.path.expanduser('~'), '.x509up_u{}_condor'.format(os.getuid()))
+    tmp = dst + '.tmp'
+    if os.path.exists(tmp): os.remove(tmp)
+    with open(src, 'rb') as fin, os.fdopen(os.open(tmp, os.O_WRONLY|os.O_CREAT|os.O_EXCL, 0o600), 'wb') as fout:
+        shutil.copyfileobj(fin, fout)   # created with mode 600, never readable by others
+    os.replace(tmp, dst)
+    return dst
 
 
 if __name__=='__main__':
@@ -179,6 +207,9 @@ if __name__=='__main__':
         raise Exception(msg)
     varnames              = list(settings.keys())
 
+    # grid proxy for reading the inputs over xrootd in condor jobs
+    jobproxy              = get_job_proxy() if args.runmode=='condor' else None
+
     # loop over eras
     for era in eralist:
         # set output directory
@@ -257,11 +288,14 @@ if __name__=='__main__':
            
                         # make command for filling
                         cmds                                        = []
+                        if jobproxy is not None: cmds.append('export X509_USER_PROXY={}'.format(jobproxy))
                         histfile                                    = os.path.join(thisvardir, 'histograms.root')
                         outputfile                                  = os.path.join(thisvardir, '{}.png'.format(varname))
                         if args.outrootfile is not None: outroot    = os.path.join(thisvardir, '{}.root'.format(varname))
             
-                        cmd = 'python3 mcvsdata_fill.py'
+                        # 'timeout' so that a hung fill job fails instead of running forever (see open_input
+                        # in mcvsdata_fill.py); on failure the job stops before plotting, with a non-zero exit code
+                        cmd = 'timeout --kill-after=10m {} python3 mcvsdata_fill.py'.format(FILL_TIMEOUT)
                         cmd += ' -i {}'.format(configjson)
                         cmd += ' -t {}'.format(variable['treename'])
                         cmd += ' -v {}'.format(varjson)
@@ -280,6 +314,7 @@ if __name__=='__main__':
                             cmd += ' --sideplotdir {}'.format(os.path.join(thisvardir, 'sideband'))
                         # add args for secondary variable
                         if 'yvariablename' in variable.keys():  cmd += ' --yvariable {}'.format(yvarjson)
+                        cmd += ' || { echo "###error###: mcvsdata_fill.py failed or timed out ($?)" >&2; exit 1; }'
                         cmds.append(cmd)
             
                         # ------------------------------------------------------------------------------------------
@@ -442,4 +477,5 @@ if __name__=='__main__':
                             for cmd in cmds: os.system(cmd)
                         else:
                             store_dir = CMSSW + '/src/K0sAnalysis/log_automatic_jobs/'
-                            ct.submitCommandsAsCondorJob(store_dir + scriptname, cmds, cmssw_version=CMSSW)
+                            ct.submitCommandsAsCondorJob(store_dir + scriptname, cmds, cmssw_version=CMSSW,
+                                                          extra=ct.stallHoldLines(hours=3))

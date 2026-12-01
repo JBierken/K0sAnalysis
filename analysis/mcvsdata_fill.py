@@ -20,6 +20,29 @@ from fitting.count_peak import count_peak_unbinned
 from reweighting.pileup.pileupreweighter import PileupReweighter
 
 
+# Input files on the IIHE dCache (/pnfs/iihe/cms/store/...) are read over xrootd instead of the
+# /pnfs NFS mount: on the worker nodes NFS reads of a file can hang forever in uninterruptible I/O
+# after a failed NFSv4 delegation recall ('nfs4_handle_delegation_recall_error: unhandled error -22'
+# in dmesg; seen 2026-11-29 and 2026-11-30 on the 2023preBPix MC file, ~150 jobs stuck).
+# xrootd needs a grid proxy (GSI): mcvsdata_submit.py passes it to condor jobs (x509userproxy).
+# If opening over xrootd fails (e.g. no valid proxy), it falls back to the mount with a WARNING.
+# Set K0S_NO_XROOTD=1 to read through the mount instead.
+PNFS_PREFIX     = '/pnfs/iihe/cms/store/'
+XROOTD_PREFIX   = 'root://maite.iihe.ac.be:1094//store/'
+XROOTD_TIMEOUT  = 600   # seconds per xrootd request; a stalled read raises instead of hanging
+
+def open_input(path):
+    ### open an input file with uproot, over xrootd if it is on the IIHE dCache
+    if path.startswith(PNFS_PREFIX) and os.environ.get('K0S_NO_XROOTD', '0')!='1':
+        url = XROOTD_PREFIX + path[len(PNFS_PREFIX):]
+        try:
+            return uproot.open(url, handler=uproot.source.xrootd.XRootDSource, timeout=XROOTD_TIMEOUT)
+        except Exception as e:
+            sys.stderr.write('WARNING: could not open {} over xrootd ({}: {}); reading it through the '
+                             '/pnfs mount instead\n'.format(url, type(e).__name__, e))
+    return uproot.open(path)
+
+
 def hash_to_unit(keys):
     # map integer keys to quasi-uniform values in [0,1) with the splitmix64 finalizer
     # (deterministic, and well mixed even for consecutive event numbers)
@@ -221,7 +244,7 @@ if __name__=='__main__':
         ):
         # open the file and read hcounter
         print('Now running on file {}...'.format(inputfile))
-        with uproot.open(inputfile) as f:
+        with open_input(inputfile) as f:
             sumweights            = 1             # default case for data, overwritten for simulation below
             prescale              = None          # to implement later
             if not isdata:
