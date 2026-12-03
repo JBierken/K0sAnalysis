@@ -1,14 +1,21 @@
 #!/usr/bin/env python3
 """
-Detailed comparison of legacy vs adaptive model selection strategies.
-Shows model choices and fit quality metrics side-by-side.
+Detailed comparison of legacy vs adaptive model selection strategies on K0S-like toys
+(see k0s_toys.py: double-Gaussian K0S peak on a linear background, analysis binning).
+Shows model choices and fit quality metrics side-by-side, and checks both peak counts
+against the truth (|count - truth| <= 3 sigma). Exits with a non-zero code if a check fails.
 
 Run in CMSSW environment:
-  python3 K0sAnalysis/fitting/test_compare_detailed.py
+  python3 K0sAnalysis/fitting/test_compare_detailed.py [--nsig 1000 --nbkg 4000 --seed 42]
+  python3 K0sAnalysis/fitting/test_compare_detailed.py --scan [--ntoys 3]
+      (scan over statistics, one summary line per toy; as in ADAPTIVE_STRATEGY_SUMMARY.md)
 """
 
 import sys
 import os
+import io
+import argparse
+import contextlib
 import numpy as np
 
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__),'..')))
@@ -17,28 +24,7 @@ import ROOT
 ROOT.gROOT.SetBatch(ROOT.kTRUE)
 
 import fitting.count_peak as cp
-
-
-def create_synthetic_histogram(name='synthetic'):
-    """Create a synthetic histogram: Gaussian peak on flat background"""
-    
-    # Create histogram
-    hist = ROOT.TH1F(name, name, 100, 4.5, 5.5)
-    
-    # Flat background
-    rng = np.random.RandomState(42)
-    n_background = 800
-    background = rng.uniform(4.5, 5.5, n_background)
-    
-    # Gaussian signal (peak at 5.0, sigma=0.05)
-    n_signal = 200
-    signal = rng.normal(5.0, 0.05, n_signal)
-    
-    # Fill histogram
-    for x in np.concatenate([background, signal]):
-        hist.Fill(x)
-    
-    return hist
+from fitting.k0s_toys import make_toy_hist, check_count
 
 
 def format_comparison(result):
@@ -121,26 +107,87 @@ def format_comparison(result):
     print("="*80 + "\n")
 
 
-def main():
-    print("\nCreating synthetic histogram...")
-    hist = create_synthetic_histogram('synthetic_test')
-    
-    gargs = {
-        'helpdir': None,
-        'helpdir2': None,
-        'lumi': 1.0,  # 1fb-1
-    }
-    
-    print("Running comparison (this runs both legacy and adaptive fits)...")
-    result = cp.count_peak_compare(hist, 'Synthetic Test Histogram', 'Random=42', gargs, mode='subtract')
-    
-    # Display formatted comparison
-    format_comparison(result)
-    
-    # Return result for potential further processing
-    return result
+GARGS = {
+    'helpdir': None,
+    'helpdir2': None,
+    'lumi': 1.0,  # 1fb-1
+}
 
+SCAN_POINTS = [(100, 400), (1000, 4000), (5000, 20000), (30000, 60000)]
+
+
+def run_one(nsig, nbkg, seed, quiet=False):
+    hist, truth = make_toy_hist(nsig, nbkg, seed=seed)
+    if quiet:
+        with contextlib.redirect_stdout(io.StringIO()):
+            result = cp.count_peak_compare(hist, 'K0S toy', 'seed={}'.format(seed), GARGS, mode='subtract')
+    else:
+        result = cp.count_peak_compare(hist, 'K0S toy', 'seed={}'.format(seed), GARGS, mode='subtract')
+    return result, truth
+
+
+def adaptive_count(adaptive):
+    # count_peak_adaptive only returns metadata (a dict) if the signal fit was used (N_eff > 50)
+    if isinstance(adaptive, dict):
+        return adaptive['peak_count'], adaptive['peak_error']
+    return adaptive[0], adaptive[1]
+
+
+def adaptive_model(adaptive):
+    if isinstance(adaptive, dict):
+        return '{} + {} ({})'.format(adaptive['signal_model'], adaptive['signal_background_model'],
+                                     adaptive['signal_selection'])
+    return 'cut-and-count'
+
+
+def scan(ntoys):
+    fmt = '{:>6} {:>6} {:>6} | {:<16} {:>16} | {:<28} {:>16}'
+    print(fmt.format('nsig', 'nbkg', 'truth', 'legacy model', 'legacy count', 'adaptive model', 'adaptive count'))
+    ok = True
+    for ipoint, (nsig, nbkg) in enumerate(SCAN_POINTS):
+        for k in range(ntoys):
+            result, truth = run_one(nsig, nbkg, seed=100*ipoint+k, quiet=True)
+            leg = result['legacy']
+            acount, aerror = adaptive_count(result['adaptive'])
+            print(fmt.format(nsig, nbkg, truth,
+                             '{} + {}'.format(leg['signal_model'], leg['background_model']),
+                             '{:.0f} +- {:.0f}'.format(leg['peak_count'], leg['peak_error']),
+                             adaptive_model(result['adaptive']),
+                             '{:.0f} +- {:.0f}'.format(acount, aerror)))
+            ok &= check_count('legacy', leg['peak_count'], leg['peak_error'], truth)
+            ok &= check_count('adaptive', acount, aerror, truth)
+    return ok
+
+
+def main():
+    parser = argparse.ArgumentParser(description='Compare legacy and adaptive peak counting on K0S-like toys')
+    parser.add_argument('--nsig',  type=int, default=1000)
+    parser.add_argument('--nbkg',  type=int, default=4000)
+    parser.add_argument('--seed',  type=int, default=42)
+    parser.add_argument('--scan',  action='store_true', help='scan over statistics instead of a single toy')
+    parser.add_argument('--ntoys', type=int, default=3, help='toys per statistics point in --scan mode')
+    args = parser.parse_args()
+
+    if args.scan:
+        return scan(args.ntoys)
+
+    print("\nCreating K0S-like toy histogram...")
+    print("Running comparison (this runs both legacy and adaptive fits)...")
+    result, truth = run_one(args.nsig, args.nbkg, args.seed)
+
+    # formatted comparison needs the adaptive metadata (N_eff > 50)
+    if isinstance(result['adaptive'], dict):
+        format_comparison(result)
+    else:
+        print('Adaptive strategy used the cut-and-count fallback (N_eff <= 50); no model comparison.')
+
+    acount, aerror = adaptive_count(result['adaptive'])
+    print('Comparison with the truth ({} signal candidates in the window):'.format(truth))
+    ok = check_count('legacy', result['legacy']['peak_count'], result['legacy']['peak_error'], truth)
+    ok &= check_count('adaptive', acount, aerror, truth)
+    return ok
 
 if __name__ == '__main__':
-    result = main()
-    print("\n✓ Comparison completed successfully!")
+    ok = main()
+    print("\n{}".format("All checks passed" if ok else "SOME CHECKS FAILED"))
+    sys.exit(0 if ok else 1)
