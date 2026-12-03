@@ -83,6 +83,101 @@ def get_split_mask(tree, nentries, splitrange):
     return (u >= lo) & (u < hi)
 
 
+# ----------------------------------------------------------------------------
+# Merging of main-variable bins per row of the secondary variable (--binmerge auto, 2D only).
+# The decision is made before any fit, from a cut-and-count estimate of the peak yield
+# (never from fit results, which would tune the binning to fluctuations and fit failures):
+#   S = sum(w in peak window) - r * sum(w in sidebands),  r = width(peak) / width(sidebands)
+#   var(S) = sum(w^2 in peak window) + r^2 * sum(w^2 in sidebands),  relerr = sqrt(var(S)) / S
+# (without sideband variable: relerr = sqrt(sum w^2) / sum w).
+# A cell is good if relerr <= maxrelerr for data and for the total simulation (whose sum of w^2
+# includes the loss of statistics from the pileup weights), and the data has at least minneff
+# effective entries in the mass window. Per row, fine bins are merged from low to high values
+# until the cell is good; a remaining tail is added to the last good cell. Merged cells never
+# cross the hard edges (the normalization range), and data and simulation get the same cells.
+# ----------------------------------------------------------------------------
+MERGE_PEAKWINDOW    = (0.48, 0.52)
+MERGE_SIDEWINDOWS   = ((0.44, 0.47), (0.53, 0.56))
+
+def merge_cell_sums(events, xbins, ybins, masswindow=None):
+    ### per fine bin sums of w and w^2: total ('T') if masswindow is None,
+    ### else in the mass window ('W'), the peak window ('P') and the sidebands ('S')
+    x, y, w = events['x'], events['y'], events['w']
+    def h(mask):
+        sw  = np.histogram2d(x[mask], y[mask], bins=(xbins, ybins), weights=w[mask])[0]
+        sw2 = np.histogram2d(x[mask], y[mask], bins=(xbins, ybins), weights=np.power(w[mask], 2))[0]
+        return np.array([sw, sw2])
+    if masswindow is None:
+        return {'T': h(np.ones(len(x), dtype=bool))}
+    m = events['m']
+    smask = np.zeros(len(m), dtype=bool)
+    for lo, hi in MERGE_SIDEWINDOWS: smask |= ((m >= lo) & (m < hi))
+    return {'W': h((m >= masswindow[0]) & (m <= masswindow[1])),
+            'P': h((m >= MERGE_PEAKWINDOW[0]) & (m < MERGE_PEAKWINDOW[1])),
+            'S': h(smask)}
+
+def merge_relerr(sums, j, ilo, ihi):
+    ### relative statistical uncertainty of the (cut-and-count) yield in cell (j, ilo..ihi)
+    g = lambda key, q: np.sum(sums[key][q, ilo:ihi+1, j])
+    if 'T' in sums:
+        sw, sw2 = g('T', 0), g('T', 1)
+        return np.sqrt(sw2)/sw if sw > 0 else np.inf
+    r   = (MERGE_PEAKWINDOW[1]-MERGE_PEAKWINDOW[0]) / sum([hi-lo for lo, hi in MERGE_SIDEWINDOWS])
+    s   = g('P', 0) - r*g('S', 0)
+    var = g('P', 1) + r*r*g('S', 1)
+    return np.sqrt(var)/s if s > 0 else np.inf
+
+def merge_neff(sums, j, ilo, ihi):
+    ### effective number of entries (sum w)^2 / sum w^2 in cell (j, ilo..ihi) (in the mass window)
+    key = 'T' if 'T' in sums else 'W'
+    sw, sw2 = np.sum(sums[key][0, ilo:ihi+1, j]), np.sum(sums[key][1, ilo:ihi+1, j])
+    return sw*sw/sw2 if sw2 > 0 else 0.
+
+def compute_mergemap(datasums, simsums, xbins, ybins, maxrelerr, minneff, hardedges=[]):
+    ### datasums, simsums: output of merge_cell_sums, summed over all data resp. simulation files;
+    ### hardedges: indices of xbins edges that may not be crossed.
+    ### returns (cells, mergemap): cells = list of (j, ilo, ihi) (ihi inclusive),
+    ### mergemap = {str(j): [[ilo, ihi], ...]}
+    nxbins, nybins = len(xbins)-1, len(ybins)-1
+    bounds = sorted(set([0, nxbins] + [k for k in hardedges if 0 < k < nxbins]))
+    def isgood(j, ilo, ihi):
+        return (merge_relerr(datasums, j, ilo, ihi) <= maxrelerr
+                and merge_relerr(simsums, j, ilo, ihi) <= maxrelerr
+                and merge_neff(datasums, j, ilo, ihi) >= minneff)
+    def fmt(j, ilo, ihi):
+        return '[{:g}, {:g}]: relerr data {:.3f}, sim {:.3f}, neff data {:.0f}'.format(
+                xbins[ilo], xbins[ihi+1], merge_relerr(datasums, j, ilo, ihi),
+                merge_relerr(simsums, j, ilo, ihi), merge_neff(datasums, j, ilo, ihi))
+    cells    = []
+    mergemap = {}
+    print('Merging bins (maxrelerr = {}, minneff = {}, hard edges at {}):'.format(
+          maxrelerr, minneff, [xbins[k] for k in bounds[1:-1]]))
+    for j in range(nybins):
+        groups = []
+        for a, b in zip(bounds[:-1], bounds[1:]):
+            seggroups = []
+            start     = a
+            for i in range(a, b):
+                if isgood(j, start, i):
+                    seggroups.append([start, i])
+                    start = i+1
+            if start < b:
+                if len(seggroups) > 0:
+                    seggroups[-1][1] = b-1
+                else:
+                    seggroups.append([a, b-1])
+                    print('WARNING: row {} [{:g}, {:g}]: not enough statistics even after merging'
+                          ' all bins in [{:g}, {:g}].'.format(j, ybins[j], ybins[j+1], xbins[a], xbins[b]))
+            groups += seggroups
+        mergemap[str(j)] = groups
+        cells += [(j, ilo, ihi) for ilo, ihi in groups]
+        print('  row {} [{:g}, {:g}]:'.format(j, ybins[j], ybins[j+1]))
+        for i in range(nxbins): print('    fine   bin {}'.format(fmt(j, i, i)))
+        for ilo, ihi in groups:
+            print('    {} cell {}'.format('merged' if ihi > ilo else 'kept  ', fmt(j, ilo, ihi)))
+    return (cells, mergemap)
+
+
 if __name__=='__main__':
 
     sys.stderr.write('###starting###\n')
@@ -111,6 +206,11 @@ if __name__=='__main__':
     parser.add_argument(        '--yvariable',                      type=os.path.abspath,   default=None) 
     parser.add_argument(        '--fitstrategy',                                        default='legacy',
                                 choices=['legacy', 'adaptive'])
+    # arguments for merging bins of the main variable per bin of the secondary variable (2D only)
+    parser.add_argument(        '--binmerge',                                           default='off',
+                                choices=['off', 'auto'])
+    parser.add_argument(        '--mergemaxrelerr',                 type=float,             default=0.10)
+    parser.add_argument(        '--mergeminneff',                   type=float,             default=200)
     args = parser.parse_args()
 
     # ------------------------------------------------------------------------
@@ -212,35 +312,38 @@ if __name__=='__main__':
 
 
     # ------------------------------------------------------------------------
-    # define help function to process a single file:
+    # define help functions to process a single file:
     #
-    #     input:  - single input file (+ tree name within that file)
-    #             - variable (name in the tree + binning)
-    #     output: - histogram in the form of two numpy arrays
-    #               holding the counts and corresponding errors 
-    #               of variable values in chosen binning,
-    #               potentially after background subtraction if requested;
-    #             - the resulting arrays are two-dimensional 
-    #               if a secondary variable is provided.
+    #     load_events:    - reads a single input file (+ tree name within that file)
+    #                       and returns the per-candidate arrays after all masks
+    #                       ('x', 'y', 'w' and, with a sideband variable, 'm');
+    #                     - if variable is None, it returns only the weights ('w').
+    #     histogram_from_events:
+    #                     - fills (or, with a sideband variable, fits) these arrays
+    #                       in the bins of variable (and yvariable);
+    #                     - output: counts, errors, confidence, confidence_error;
+    #                       two-dimensional arrays if a secondary variable is provided,
+    #                       or, if a list of cells (j, ilo, ihi) is given (merged Δ bins,
+    #                       see compute_mergemap), one-dimensional arrays over these cells.
+    #     get_histogram:  - load_events + histogram_from_events for a single file;
+    #                     - if variable is None, return sum of weights and corresponding error.
     #     note:   - the counts are normalized to the provided xsection and lumi
     #               (if isdata is False, else each value simply gets weight 1)
-    #     note:   - if variable is None, return sum of weights and corresponding error
     # ------------------------------------------------------------------------
-    def get_histogram(inputfile, 
-                    treename, 
-                    variable        = None, 
+    def load_events(inputfile,
+                    treename,
+                    variable        = None,
                     isdata          = False,
                     yvariable       = None,
-                    xsection        = 1, 
-                    lumi            = 1, 
+                    xsection        = 1,
+                    lumi            = 1,
                     weightvarname   = '_weight',
                     splitrange      = None,          # [lo, hi) fraction of MC to keep (hash split)
                     hcountername    = 'hCounter',
                     sidevariable    = None,
-                    label           = None,
                     nentries        = None,
                     year            = None,          # for reweighter
-                    campaign        = None           # for reweighter 
+                    campaign        = None           # for reweighter
         ):
         # open the file and read hcounter
         print('Now running on file {}...'.format(inputfile))
@@ -259,11 +362,11 @@ if __name__=='__main__':
                     raise Exception(msg)
                 if not sumweights > 0:
                     raise Exception('ERROR: hCounter in file {} has non-positive sum of weights {}'.format(inputfile, sumweights))
-          
+
             # get main tree and manage number of entries
             tree                  = f[treename]
             nentries_reweight     = 1.
-          
+
             if( nentries is not None and nentries>0 and nentries<tree.num_entries ):
                 nentries_reweight   = tree.num_entries / nentries
             else: nentries        = tree.num_entries
@@ -322,15 +425,10 @@ if __name__=='__main__':
 
             # correct for reading only part of the tree (data and simulation)
             weights               = weights * nentries_reweight
-            
 
-
-            # if no variable was specified, return sum of weights
+            # if no variable was specified, only the weights are needed
             if variable is None:
-                sumweights          = np.sum(weights)
-                error               = np.sqrt(np.sum(np.power(weights, 2)))
-            
-                return (sumweights, error, 0, 0)
+                return {'w': weights}
 
             # get the variable and some masks
             varvalues             = tree[variable['variable']].array(library='np', entry_stop=nentries)
@@ -361,142 +459,269 @@ if __name__=='__main__':
             yrangemask            = ((yvarvalues >= yvariable['bins'][0]) & (yvarvalues <= yvariable['bins'][-1]))
             totalmask             = (totalmask & (~ynanmask) & yrangemask)
 
-            # case of no background subtraction
-            if sidevariable is None:
-                varvalues           = varvalues[totalmask]
-                yvarvalues          = yvarvalues[totalmask]
-                weights             = weights[totalmask]
-                counts              = np.histogram2d(
-                                        varvalues, 
+            # keep only the candidates inside the x and y ranges
+            # (the per-bin masks in histogram_from_events are stricter, so this changes nothing)
+            events = {'dim': dim, 'yvariable': yvariable,
+                      'x': varvalues[totalmask], 'y': yvarvalues[totalmask], 'w': weights[totalmask]}
+
+            # get values of sideband variable
+            if sidevariable is not None:
+                sidebandvalues      = tree[sidevariable['variable']].array(library='np', entry_stop=nentries)
+                if splitmask is not None:
+                    sidebandvalues  = sidebandvalues[splitmask]
+                events['m']         = sidebandvalues[totalmask]
+        return events
+
+
+    def histogram_from_events(events,
+                    variable,
+                    sidevariable    = None,
+                    isdata          = False,
+                    lumi            = 1,
+                    label           = None,
+                    cells           = None           # list of (j, ilo, ihi): merged cells (2D only)
+        ):
+        dim             = events['dim']
+        yvariable       = events['yvariable']
+        varvalues       = events['x']
+        yvarvalues      = events['y']
+        weights         = events['w']
+        nxbins          = len(variable['bins'])-1
+        nybins          = len(yvariable['bins'])-1
+
+        # case of no background subtraction
+        if sidevariable is None:
+            counts              = np.histogram2d(
+                                    varvalues,
+                                    yvarvalues,
+                                    bins    = (variable['bins'], yvariable['bins']),
+                                    weights = weights
+                                )[0]
+            errors              = np.sqrt(np.histogram2d(
+                                        varvalues,
                                         yvarvalues,
                                         bins    = (variable['bins'], yvariable['bins']),
-                                        weights = weights
-                                    )[0]
-                errors              = np.sqrt(np.histogram2d(
-                                            varvalues, 
-                                            yvarvalues,
-                                            bins    = (variable['bins'], yvariable['bins']), 
-                                            weights = np.power(weights,2))[0]
-                                    )
-           
-            # do background subtraction
-            if sidevariable is not None:
-                # get values of sideband variable
-                sidebandvalues          = tree[sidevariable['variable']].array(library='np', entry_stop=nentries)
-                if splitmask is not None:
-                    sidebandvalues      = sidebandvalues[splitmask]
-            
-                # initialize final histograms
-                counts                  = np.zeros((len(variable['bins'])-1, len(yvariable['bins'])-1))
-                errors                  = np.zeros((len(variable['bins'])-1, len(yvariable['bins'])-1))
-                confidence              = np.zeros((len(variable['bins'])-1, len(yvariable['bins'])-1))
-                confidence_error        = np.zeros((len(variable['bins'])-1, len(yvariable['bins'])-1))
-            
-                # loop over main variable bins and secondary variable bins
-                for i, (low, high) in enumerate(zip(variable['bins'][:-1], variable['bins'][1:])):
-                    for j, (ylow, yhigh) in enumerate(zip(yvariable['bins'][:-1], yvariable['bins'][1:])):
-                        # subselect sideband variable values in this main variable bin
-                        mask                = ((varvalues > low) & (varvalues < high)
-                                               & (yvarvalues > ylow) & (yvarvalues < yhigh))
-                        thissidebandvalues  = sidebandvalues[mask]
-                        thisweights         = weights[mask]
-                
-                        # make extra info
-                        extrainfo           = '{0:.2f} < '.format(low)
-                        extrainfo           += variable['label']
-                        extrainfo           += ' < {0:.2f}'.format(high)
-                        if dim==2:
-                            extrainfo         += '<< {0:.2f} < '.format(ylow)
-                            extrainfo         += yvariable['label']
-                            extrainfo         += ' < {0:.2f}'.format(yhigh)
-                
-                        # fit background and count what is left in peak
-                        histlabel = 'Data' if isdata else 'Simulation'
-                        histname                = '{}_bin{}'.format(label, i)
-                        if dim==2: histname     += '_ybin{}'.format(j)
-                
-                        (npeak, nerror, conf, conf_error) = count_peak_unbinned(
-                            thissidebandvalues,
-                            thisweights,
-                            sidevariable,
-                            mode            = 'hybrid',
-                            label           = histlabel,
-                            lumi            = lumi,
-                            extrainfo       = extrainfo,
-                            histname        = histname,
-                            plotdir         = args.sideplotdir,
-                            fit_strategy    = args.fitstrategy
-                        )
-                        counts[i,j]             = npeak
-                        errors[i,j]             = nerror
-                        confidence[i,j]         = conf
-                        confidence_error[i,j]   = conf_error
-            
-                # Calculate the error on the confidence method
-                #conf_error      = np.zeros((len(variable['bins'])-1, len(yvariable['bins'])-1))
-                #for i, (low, high) in enumerate(zip(variable['bins'][:-1], variable['bins'][1:])):
-                #   for j, (ylow, yhigh) in enumerate(zip(yvariable['bins'][:-1], yvariable['bins'][1:])):
-                #       conf_error[i,j] = np.sqrt(np.power(confidence[i,j] - np.average(confidence), 2))
+                                        weights = np.power(weights,2))[0]
+                                )
+            # sum the fine bins of each merged cell
+            if cells is not None:
+                counts          = np.array([np.sum(counts[ilo:ihi+1, j]) for (j, ilo, ihi) in cells])
+                errors          = np.array([np.sqrt(np.sum(np.power(errors[ilo:ihi+1, j], 2)))
+                                            for (j, ilo, ihi) in cells])
 
-           
+        # do background subtraction
+        else:
+            sidebandvalues      = events['m']
+
+            # list of cells to fit: every fine bin (main variable outer, secondary variable inner),
+            # or the merged cells if provided
+            fitcells            = cells
+            if cells is None:
+                fitcells        = [(j, i, i) for i in range(nxbins) for j in range(nybins)]
+            results             = np.zeros((len(fitcells), 4))
+
+            # loop over cells
+            for k, (j, ilo, ihi) in enumerate(fitcells):
+                low, high       = variable['bins'][ilo], variable['bins'][ihi+1]
+                ylow, yhigh     = yvariable['bins'][j], yvariable['bins'][j+1]
+                # subselect sideband variable values in this cell
+                mask                = ((varvalues > low) & (varvalues < high)
+                                       & (yvarvalues > ylow) & (yvarvalues < yhigh))
+                thissidebandvalues  = sidebandvalues[mask]
+                thisweights         = weights[mask]
+
+                # make extra info
+                extrainfo           = '{0:.2f} < '.format(low)
+                extrainfo           += variable['label']
+                extrainfo           += ' < {0:.2f}'.format(high)
+                if dim==2:
+                    extrainfo         += '<< {0:.2f} < '.format(ylow)
+                    extrainfo         += yvariable['label']
+                    extrainfo         += ' < {0:.2f}'.format(yhigh)
+
+                # fit background and count what is left in peak
+                histlabel = 'Data' if isdata else 'Simulation'
+                if ilo==ihi:    histname    = '{}_bin{}'.format(label, ilo)
+                else:           histname    = '{}_bin{}-{}'.format(label, ilo, ihi)
+                if dim==2: histname     += '_ybin{}'.format(j)
+
+                results[k]      = count_peak_unbinned(
+                    thissidebandvalues,
+                    thisweights,
+                    sidevariable,
+                    mode            = 'hybrid',
+                    label           = histlabel,
+                    lumi            = lumi,
+                    extrainfo       = extrainfo,
+                    histname        = histname,
+                    plotdir         = args.sideplotdir,
+                    fit_strategy    = args.fitstrategy
+                )
+
+            if cells is None:
+                results         = results.reshape((nxbins, nybins, 4))
+                counts, errors, confidence, confidence_error = [results[:,:,q] for q in range(4)]
+            else:
+                counts, errors, confidence, confidence_error = [results[:,q] for q in range(4)]
+
         # remove superfluous dimension for one-dimensional arrays
         if dim==1:
             counts = counts[:,0]
             errors = errors[:,0]
 
-        # return hist gram with counts and corresponding errors
+        # return histogram with counts and corresponding errors
         if sidevariable is None:
             return (counts, errors, 0, 0)
         return (counts, errors, confidence, confidence_error)
+
+
+    def get_histogram(inputfile,
+                    treename,
+                    variable        = None,
+                    isdata          = False,
+                    yvariable       = None,
+                    xsection        = 1,
+                    lumi            = 1,
+                    weightvarname   = '_weight',
+                    splitrange      = None,          # [lo, hi) fraction of MC to keep (hash split)
+                    hcountername    = 'hCounter',
+                    sidevariable    = None,
+                    label           = None,
+                    nentries        = None,
+                    year            = None,          # for reweighter
+                    campaign        = None           # for reweighter
+        ):
+        events = load_events(inputfile, treename,
+                    variable        = variable,
+                    isdata          = isdata,
+                    yvariable       = yvariable,
+                    xsection        = xsection,
+                    lumi            = lumi,
+                    weightvarname   = weightvarname,
+                    splitrange      = splitrange,
+                    hcountername    = hcountername,
+                    sidevariable    = sidevariable,
+                    nentries        = nentries,
+                    year            = year,
+                    campaign        = campaign)
+
+        # if no variable was specified, return sum of weights
+        if variable is None:
+            weights         = events['w']
+            return (np.sum(weights), np.sqrt(np.sum(np.power(weights, 2))), 0, 0)
+
+        return histogram_from_events(events, variable,
+                    sidevariable    = sidevariable,
+                    isdata          = isdata,
+                    lumi            = lumi,
+                    label           = label)
  
     # ------------------------------------------------------------------------
     # loop over input files and fill histograms
     # ------------------------------------------------------------------------
+    # Optional merging of main-variable bins per secondary-variable bin (see compute_mergemap):
+    # each file is read once into memory, the merge decision is made from the statistics of all
+    # data and simulation files together, and then every file is fitted in the merged cells.
+    mergecells  = None
+    mergemap    = None
+    cellrows    = None
+    if args.binmerge=='auto' and yvariable is None:
+        print('WARNING: --binmerge auto only applies to two-dimensional histograms; ignoring it.')
+    domerge     = (args.binmerge=='auto' and yvariable is not None)
+
+    def load_sample(sdict, isdata):
+        if isdata:
+            return load_events(sdict['file'], args.treename,
+                               variable        = variable,
+                               yvariable       = yvariable,
+                               isdata          = True,
+                               lumi            = sdict['luminosity'],
+                               sidevariable    = sidevariable,
+                               nentries        = args.nprocess)
+        return load_events(sdict['file'], args.treename,
+                           variable        = variable,
+                           yvariable       = yvariable,
+                           isdata          = False,
+                           xsection        = sdict['xsection'],
+                           lumi            = sdict['luminosity'],
+                           splitrange      = sdict.get('splitrange', None),
+                           sidevariable    = sidevariable,
+                           nentries        = args.nprocess,
+                           year            = sdict['year'],
+                           campaign        = sdict['campaign'])
+
+    if domerge:
+        print('===== BIN MERGING: reading all files once to decide on the merged bins =====')
+        masswindow  = None
+        if sidevariable is not None:
+            masswindow  = (sidevariable['bins'][0], sidevariable['bins'][-1])
+            for lo, hi in (MERGE_PEAKWINDOW,)+MERGE_SIDEWINDOWS:
+                if lo < masswindow[0] or hi > masswindow[1]:
+                    print('WARNING: merge window [{}, {}] is outside the sideband variable range {}.'.format(
+                          lo, hi, masswindow))
+        sumstot     = {True: None, False: None}
+        for sdict, isdata in [(d, True) for d in datain] + [(s, False) for s in simin]:
+            sdict['events'] = load_sample(sdict, isdata)
+            sums            = merge_cell_sums(sdict['events'], variable['bins'], yvariable['bins'], masswindow)
+            if sumstot[isdata] is None: sumstot[isdata] = sums
+            else: sumstot[isdata] = {key: sumstot[isdata][key]+sums[key] for key in sums}
+        if sumstot[True] is None or sumstot[False] is None:
+            raise Exception('ERROR: --binmerge auto needs at least one data and one simulation file.')
+        # hard edges: the normalization range, if it is defined in the main variable
+        hardedges   = []
+        if normvariable is not None and normvariable['variable']==variable['variable']:
+            for edge in normvariable['bins']:
+                idx = np.nonzero(np.isclose(variable['bins'], edge))[0]
+                if len(idx)>0: hardedges.append(int(idx[0]))
+                else: print('WARNING: normalization range edge {} is not a bin edge;'.format(edge)
+                            + ' merged bins may cross it.')
+        mergecells, mergemap = compute_mergemap(sumstot[True], sumstot[False],
+                                    variable['bins'], yvariable['bins'],
+                                    args.mergemaxrelerr, args.mergeminneff, hardedges=hardedges)
+        cellrows    = np.array([j for (j, ilo, ihi) in mergecells])
+
+    def fill_sample(sdict, isdata):
+        label   = sdict['label'].strip(' .')
+        if domerge:
+            res = histogram_from_events(sdict.pop('events'), variable,
+                                        sidevariable    = sidevariable,
+                                        isdata          = isdata,
+                                        lumi            = sdict['luminosity'],
+                                        label           = label,
+                                        cells           = mergecells)
+        elif isdata:
+            res = get_histogram(sdict['file'], args.treename,
+                                variable        = variable,
+                                yvariable       = yvariable,
+                                isdata          = True,
+                                lumi            = sdict['luminosity'],
+                                sidevariable    = sidevariable,
+                                label           = label,
+                                nentries        = args.nprocess)
+        else:
+            res = get_histogram(sdict['file'], args.treename,
+                                variable        = variable,
+                                yvariable       = yvariable,
+                                isdata          = False,
+                                xsection        = sdict['xsection'],
+                                lumi            = sdict['luminosity'],
+                                splitrange      = sdict.get('splitrange', None),
+                                sidevariable    = sidevariable,
+                                label           = label,
+                                nentries        = args.nprocess,
+                                year            = sdict['year'],
+                                campaign        = sdict['campaign'])
+        sdict['counts'], sdict['errors'], sdict['confidences'], sdict['conf_errors'] = res
+
     # Data files
     print('===== STARTING MAIN LOOP: Reading DATA files =====')
     for datadict in datain:
         print('Now running on data file {}...'.format(datadict['file']))
-        lumi                        = datadict['luminosity']
-        counts, errors, confidences, conf_errors = get_histogram(
-                                                datadict['file'], 
-                                                args.treename,
-                                                variable        = variable,
-                                                yvariable       = yvariable,
-                                                isdata          = True, 
-                                                lumi            = lumi,
-                                                sidevariable    = sidevariable,
-                                                label           = datadict['label'].strip(' .'),
-                                                nentries        = args.nprocess
-                                    )
-        datadict['counts']      = counts
-        datadict['errors']      = errors
-        datadict['confidences'] = confidences
-        datadict['conf_errors'] = conf_errors    
+        fill_sample(datadict, True)
     # Simulation files
     for simdict in simin:
         print('Now running on simulation file {}...'.format(simdict['file']))
-        xsection                = simdict['xsection']
-        lumi                    = simdict['luminosity']
-        counts, errors, confidences, conf_errors = get_histogram(
-        #counts, errors              = get_histogram(
-                                      simdict['file'], 
-                                      args.treename,
-                                      variable        = variable,
-                                      yvariable       = yvariable,
-                                      isdata          = False, 
-                                      xsection        = xsection, 
-                                      lumi            = lumi,
-                                      splitrange      = simdict.get('splitrange', None),
-                                      sidevariable    = sidevariable,
-                                      label           = simdict['label'].strip(' .'),
-                                      nentries        = args.nprocess,
-                                      year            = simdict['year'], 
-                                      campaign        = simdict['campaign']
-                                  )
-        simdict['counts']       = counts
-        simdict['errors']       = errors
-        simdict['confidences']  = confidences
-        simdict['conf_errors']  = conf_errors    
+        fill_sample(simdict, False)
 
     # clip histograms to minimum zero
     for datadict in datain:
@@ -612,6 +837,7 @@ if __name__=='__main__':
     
         # Compare data vs. sim
         scale   = datasum / simsum
+        print('  data = {:.6g}, sim = {:.6g}, scale = {:.6g}'.format(datasum, simsum, scale))
 
     
         # Scale simulation to sum of data
@@ -691,6 +917,9 @@ if __name__=='__main__':
             for key in ['counts', 'errors', 'confidences', 'conf_errors']:
                 if np.ndim(simdict[key])==2:
                     simdict[key] = simdict[key]*scale[np.newaxis, :]
+                # merged cells: one-dimensional arrays over the cells, cellrows holds each cell's row
+                elif mergecells is not None and np.ndim(simdict[key])==1:
+                    simdict[key] = simdict[key]*scale[cellrows]
 
     # ------------------------------------------------------------------------
     # for normmode 'eventyield', scale using event weights
@@ -751,140 +980,46 @@ if __name__=='__main__':
     # ------------------------------------------------------------------------
     print('Writing histograms to file...')
 
-    # write histogram for integral count
-    f = ROOT.TFile.Open(args.outputfile, "recreate")
-    # write histograms
-    for ddict in simin + datain:
-        counts      = ddict['counts']
-        errors      = ddict['errors']
-    
-        # conversion to ROOT.TH1
-        if(len(counts.shape)==1):
-            hist = ROOT.TH1F(
-                    ddict['label'], 
-                    ddict['label'], 
-                    len(variable['bins'])-1,
-                    array('f', variable['bins'])
-                )
-            for i, (count, error) in enumerate(zip(counts, errors)):
-                hist.SetBinContent( i+1, count)
+    # conversion of a counts/errors array to a ROOT histogram:
+    # TH1 (1D), TH2 (2D) or, with merged bins, TH2Poly (one poly bin per merged cell)
+    def make_hist(name, values, errs):
+        if mergecells is not None:
+            xbins, ybins = variable['bins'], yvariable['bins']
+            hist = ROOT.TH2Poly(name, name, xbins[0], xbins[-1], ybins[0], ybins[-1])
+            for k, (j, ilo, ihi) in enumerate(mergecells):
+                b = hist.AddBin(xbins[ilo], ybins[j], xbins[ihi+1], ybins[j+1])
+                hist.SetBinContent(b, values[k])
+                hist.SetBinError(  b, errs[k])
+        elif(len(values.shape)==1):
+            hist = ROOT.TH1F(name, name, len(variable['bins'])-1, array('f', variable['bins']))
+            for i, (value, error) in enumerate(zip(values, errs)):
+                hist.SetBinContent( i+1, value)
                 hist.SetBinError(   i+1, error)
-    
-        # converstion to ROOT.TH2
-        elif(len(counts.shape)==2):
-            hist = ROOT.TH2F(
-                    ddict['label'], 
-                    ddict['label'],
-                    len(variable['bins'])-1, 
-                    array('f', variable['bins']),
-                    len(yvariable['bins'])-1, 
-                    array('f', yvariable['bins'])
-                )
-            for i in range(counts.shape[0]):
-                for j in range(counts.shape[1]):
-                    hist.SetBinContent(   i+1, j+1, counts[i,j])
-                    hist.SetBinError(     i+1, j+1, errors[i,j])
-          
+        elif(len(values.shape)==2):
+            hist = ROOT.TH2F(name, name,
+                    len(variable['bins'])-1, array('f', variable['bins']),
+                    len(yvariable['bins'])-1, array('f', yvariable['bins']))
+            for i in range(values.shape[0]):
+                for j in range(values.shape[1]):
+                    hist.SetBinContent(   i+1, j+1, values[i,j])
+                    hist.SetBinError(     i+1, j+1, errs[i,j])
         else:
             msg = 'ERROR: shape of counts array could not be converted to TH1 or TH2.'
             raise Exception(msg)
-        hist.Write(hist.GetName())
-  
-    # write variable
-    varname_st        = ROOT.TNamed('variable', variable['name'])
-    varname_st.Write()
-  
-    # write secondary variable
-    if yvariable is not None:
-        yvarname_st     = ROOT.TNamed('yvariable', yvariable['name'])
-        yvarname_st.Write()
-  
-    # write normalization
-    normalization_st  = ROOT.TNamed('normalization', str(args.normmode))
-    normalization_st.Write()
-  
-    # write norm range
-    if args.normmode in ['range', 'rangeperbin']:
-        normrange_st    = ROOT.TVectorD(2)
-        normrange_st[0] = normvariable['bins'][0]
-        normrange_st[1] = normvariable['bins'][1]
-        normrange_st.Write("normrange")
-        normvariable_st = ROOT.TNamed('normvariable', normvariable['name'])
-        normvariable_st.Write()
-  
-    # write luminosity
-    lumi_st           = ROOT.TVectorD(1)
-    lumi_st[0]        = totallumi
-    lumi_st.Write("lumi")
-  
-    # write background mode
-    bkgmode_st        = ROOT.TNamed('bkgmode', str(args.bkgmode))
-    bkgmode_st.Write()
-  
-    # write tree name
-    treename_st       = ROOT.TNamed('treename', str(args.treename))
-    treename_st.Write()
-    # write fit strategy
-    fitstrategy_st    = ROOT.TNamed('fitstrategy', str(args.fitstrategy))
-    fitstrategy_st.Write()
-    f.Close()
+        return hist
 
-    if sidevariable is not None and len(counts.shape)==2:
-        # write histogram for confidence count
-        outputname = args.outputfile.split(".")
-        outputname = outputname[0] + "_confidence.root"
-        f2 = ROOT.TFile.Open(outputname, "recreate")
-        # write histograms
-        for ddict in simin + datain:
-            confidences = ddict['confidences']
-            errors      = ddict['conf_errors']
-        
-            # conversion to ROOT.TH1
-            if(len(confidences.shape)==1):
-                hist2 = ROOT.TH1F(
-                        ddict['label'] + " confidence", 
-                        ddict['label'] + " confidence", 
-                        len(variable['bins'])-1,
-                        array('f', variable['bins'])
-                    )
-          
-                for i, (confidence, error) in enumerate(zip(confidences, errors)):
-                    hist2.SetBinContent( i+1, confidence)
-                    hist2.SetBinError(   i+1, error)
-        
-            # converstion to ROOT.TH2
-            elif(len(confidences.shape)==2):
-                hist2 = ROOT.TH2F(
-                        ddict['label'], 
-                        ddict['label'], 
-                        len(variable['bins'])-1, 
-                        array('f', variable['bins']),
-                        len(yvariable['bins'])-1, 
-                        array('f', yvariable['bins'])
-                    )
-                for i in range(confidences.shape[0]):
-                    for j in range(confidences.shape[1]):
-                        hist2.SetBinContent(   i+1, j+1, confidences[i,j])
-                        hist2.SetBinError(     i+1, j+1, errors[i,j])
-              
-            else:
-                msg = 'ERROR: shape of counts array could not be converted to TH1 or TH2.'
-                raise Exception(msg)
-                hist2.Write(hist2.GetName())
-      
+    # meta-info (written to the main and the confidence file)
+    def write_meta():
         # write variable
         varname_st        = ROOT.TNamed('variable', variable['name'])
         varname_st.Write()
-      
         # write secondary variable
         if yvariable is not None:
             yvarname_st     = ROOT.TNamed('yvariable', yvariable['name'])
             yvarname_st.Write()
-      
         # write normalization
         normalization_st  = ROOT.TNamed('normalization', str(args.normmode))
         normalization_st.Write()
-      
         # write norm range
         if args.normmode in ['range', 'rangeperbin']:
             normrange_st    = ROOT.TVectorD(2)
@@ -893,21 +1028,49 @@ if __name__=='__main__':
             normrange_st.Write("normrange")
             normvariable_st = ROOT.TNamed('normvariable', normvariable['name'])
             normvariable_st.Write()
-      
         # write luminosity
         lumi_st           = ROOT.TVectorD(1)
         lumi_st[0]        = totallumi
         lumi_st.Write("lumi")
-      
         # write background mode
         bkgmode_st        = ROOT.TNamed('bkgmode', str(args.bkgmode))
         bkgmode_st.Write()
-      
         # write tree name
         treename_st       = ROOT.TNamed('treename', str(args.treename))
         treename_st.Write()
+        # write fit strategy
         fitstrategy_st    = ROOT.TNamed('fitstrategy', str(args.fitstrategy))
         fitstrategy_st.Write()
+        # write bin merging (the fine grid and the merged cells per row, for the plotter)
+        binmerge_st       = ROOT.TNamed('binmerge', 'auto' if mergecells is not None else 'off')
+        binmerge_st.Write()
+        if mergecells is not None:
+            ROOT.TNamed('mergemap', json.dumps(mergemap)).Write()
+            ROOT.TNamed('basexbins', json.dumps(list(variable['bins']))).Write()
+            ROOT.TNamed('baseybins', json.dumps(list(yvariable['bins']))).Write()
+            ROOT.TNamed('mergecriterion', json.dumps({
+                'maxrelerr': args.mergemaxrelerr, 'minneff': args.mergeminneff,
+                'peakwindow': MERGE_PEAKWINDOW, 'sidewindows': MERGE_SIDEWINDOWS})).Write()
+
+    # write histogram for integral count
+    f = ROOT.TFile.Open(args.outputfile, "recreate")
+    for ddict in simin + datain:
+        hist = make_hist(ddict['label'], ddict['counts'], ddict['errors'])
+        hist.Write(hist.GetName())
+    write_meta()
+    f.Close()
+
+    if sidevariable is not None and (len((simin+datain)[-1]['counts'].shape)==2 or mergecells is not None):
+        # write histogram for confidence count
+        outputname = args.outputfile.split(".")
+        outputname = outputname[0] + "_confidence.root"
+        f2 = ROOT.TFile.Open(outputname, "recreate")
+        for ddict in simin + datain:
+            name  = ddict['label']
+            if len(ddict['confidences'].shape)==1 and mergecells is None: name += " confidence"
+            hist2 = make_hist(name, ddict['confidences'], ddict['conf_errors'])
+            hist2.Write(hist2.GetName())
+        write_meta()
         f2.Close()
         
     sys.stderr.write('###done###\n')

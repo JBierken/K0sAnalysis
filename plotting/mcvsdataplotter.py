@@ -5,6 +5,7 @@
 import ROOT
 import sys
 import os
+import json
 import numpy as np
 import argparse
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__),'..')))
@@ -56,6 +57,11 @@ def loadobjects(histfile, histdim=1):
         res['xvarname'] = xvarname
         yvarname = f.Get('yvariable').GetTitle()
         res['yvarname'] = yvarname
+        # merged bins (mcvsdata_fill.py --binmerge auto): histograms are TH2Poly,
+        # the fine grid and the merge criterion are stored as json strings
+        if f.GetListOfKeys().FindObject('mergemap'):
+            res['mergeinfo'] = {key: json.loads(f.Get(key).GetTitle())
+                                for key in ['mergemap', 'basexbins', 'baseybins', 'mergecriterion']}
     # load histograms
     histlist = ht.loadallhistograms(histfile)
     mchistlist = []

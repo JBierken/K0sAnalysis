@@ -57,6 +57,11 @@ if __name__=='__main__':
     parser.add_argument(      '--runmode',    default='local',      choices=['local', 'condor'])
     parser.add_argument(      '--outrootfile',default=None)
     parser.add_argument(      '--fitstrategy', default='legacy',    choices=['legacy', 'adaptive'])
+    # merge bins of the main variable per bin of the secondary variable (2D variables only),
+    # see compute_mergemap in mcvsdata_fill.py; 'off' gives the plain binning from the config
+    parser.add_argument(      '--binmerge',    default='off',       choices=['off', 'auto'])
+    parser.add_argument(      '--mergemaxrelerr', default=0.10,     type=float)
+    parser.add_argument(      '--mergeminneff',   default=200,      type=float)
     args = parser.parse_args()
 
     # manage input arguments to get files
@@ -314,6 +319,10 @@ if __name__=='__main__':
                             cmd += ' --sideplotdir {}'.format(os.path.join(thisvardir, 'sideband'))
                         # add args for secondary variable
                         if 'yvariablename' in variable.keys():  cmd += ' --yvariable {}'.format(yvarjson)
+                        if 'yvariablename' in variable.keys() and args.binmerge!='off':
+                            cmd += ' --binmerge {}'.format(args.binmerge)
+                            cmd += ' --mergemaxrelerr {}'.format(args.mergemaxrelerr)
+                            cmd += ' --mergeminneff {}'.format(args.mergeminneff)
                         cmd += ' || { echo "###error###: mcvsdata_fill.py failed or timed out ($?)" >&2; exit 1; }'
                         cmds.append(cmd)
             

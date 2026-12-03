@@ -307,6 +307,219 @@ def plotmcvsdata2d( mchistlist, datahistlist, outfile,
     c1.SaveAs(outfile)
 
 
+# -----------------------------------------------------------------------------------------
+# Same as plotmcvsdata2d, for histograms with merged bins (TH2Poly, mcvsdata_fill.py --binmerge auto):
+#   mergeinfo:      - dict with 'basexbins', 'baseybins' (the fine grid) and 'mergemap'.
+#   binmode:        - 'default' (real coordinates) or 'equal' (each fine bin has unit width,
+#                     so a merged cell is as wide as the number of fine bins it contains).
+# Each cell is drawn once, with its value and error at its centre; merged cells get a thick
+# outline, and the fine bin edges they swallow are marked with small ticks.
+# -----------------------------------------------------------------------------------------
+def plotmcvsdata2d_merged( mchistlist, datahistlist, outfile, mergeinfo,
+                    xaxtitle=None, yaxtitle=None, title=None,
+                    xaxtitleoffset=None, yaxtitleoffset=None,
+                    axtitlesize=None, titlesize=None,
+                    p1topmargin=None, p1bottommargin=None,
+                    p1leftmargin=None, p1rightmargin=None,
+                    lumistr='', extracmstext='',
+                    writebincontents=True,
+                    binmode='default',
+                    outrootfile=None,
+                    extrainfos=None, infoleft=None, infotop=None ):
+    # -------------------------------------------------------------------------------------
+    # Create canvas and set parameters (same as plotmcvsdata2d)
+    # -------------------------------------------------------------------------------------
+    pt.setTDRstyle()
+    ROOT.gROOT.SetBatch(ROOT.kTRUE)
+    c1                                              = ROOT.TCanvas("c1","c1")
+    c1.SetCanvasSize(1200,600)
+    pad1                                            = ROOT.TPad("pad1","",0.,0.,1.,1.)
+    pad1.Draw()
+    titlefont                                       = 4
+    if titlesize        is None: titlesize          = 25
+    labelfont           = 4;     labelsize          = 25
+    axtitlefont                                     = 4
+    if axtitlesize      is None: axtitlesize        = 25
+    infofont            = 4;     infosize            = 20
+    if p1bottommargin   is None: p1bottommargin     = 0.15
+    if p1topmargin      is None: p1topmargin        = 1.
+    if p1leftmargin     is None: p1leftmargin       = 0.1
+    if p1rightmargin    is None: p1rightmargin      = 0.15
+    if xaxtitleoffset   is None: xaxtitleoffset     = 1.2
+    if yaxtitleoffset   is None: yaxtitleoffset     = 1.2
+    if infoleft         is None: infoleft           = p1leftmargin+0.05
+    if infotop          is None: infotop            = 1-p1topmargin-0.1
+    pad1.cd()
+    pad1.SetBottomMargin(p1bottommargin)
+    pad1.SetLeftMargin(p1leftmargin)
+    pad1.SetTopMargin(p1topmargin)
+    pad1.SetRightMargin(p1rightmargin)
+    pad1.SetTicks(1,1)
+
+    # -------------------------------------------------------------------------------------
+    # Get the cells from the poly bin geometry, as fine-bin indices (j, ilo, ihi)
+    # -------------------------------------------------------------------------------------
+    xbins   = np.array(mergeinfo['basexbins'], dtype=float)
+    ybins   = np.array(mergeinfo['baseybins'], dtype=float)
+    def index(edges, value):
+        idx = np.nonzero(np.isclose(edges, value))[0]
+        if len(idx)!=1: raise Exception('ERROR: poly bin edge {} is not on the fine grid {}'.format(value, edges))
+        return int(idx[0])
+    refhist = mchistlist[0] if len(mchistlist)>0 else datahistlist[0]
+    cells   = []
+    for b in range(1, refhist.GetNumberOfBins()+1):
+        pbin    = refhist.GetBins().At(b-1)
+        cells.append((index(ybins, pbin.GetYMin()), index(xbins, pbin.GetXMin()), index(xbins, pbin.GetXMax())-1))
+    for hist in mchistlist+datahistlist:
+        if hist.GetNumberOfBins()!=len(cells):
+            raise Exception('ERROR: histogram {} has a different number of poly bins.'.format(hist.GetName()))
+    nmerged = sum([len(v) for v in mergeinfo['mergemap'].values()])
+    if nmerged!=len(cells):
+        raise Exception('ERROR: mergemap has {} cells, but the histograms have {} poly bins.'.format(nmerged, len(cells)))
+
+    # -------------------------------------------------------------------------------------
+    # Sum the histograms and compute the ratio per cell
+    #   (same as OPTION 2 in plotmcvsdata2d: relative errors added in quadrature)
+    # -------------------------------------------------------------------------------------
+    def sumhists(hists):
+        vals = np.zeros(len(cells))
+        ers2 = np.zeros(len(cells))
+        for hist in hists:
+            for b in range(1, len(cells)+1):
+                vals[b-1] += hist.GetBinContent(b)
+                ers2[b-1] += hist.GetBinError(b)**2
+        return vals, np.sqrt(ers2)
+    nmc, emc        = sumhists(mchistlist)
+    ndata, edata    = sumhists(datahistlist)
+    vals            = np.zeros(len(cells))
+    ers             = np.zeros(len(cells))
+    for k in range(len(cells)):
+        if ndata[k]==0 or nmc[k]==0: continue
+        vals[k] = ndata[k]/nmc[k]
+        ers[k]  = vals[k]*np.sqrt((edata[k]/ndata[k])**2+(emc[k]/nmc[k])**2)
+        print('cell {} (ybin {}, xbins {}-{}): ratio {} +- {}'.format(k, *cells[k], vals[k], ers[k]))
+
+    # ratio in real coordinates, for the output root file
+    def make_poly(name, xedges, yedges):
+        poly = ROOT.TH2Poly(name, '', xedges[0], xedges[-1], yedges[0], yedges[-1])
+        poly.SetDirectory(0)
+        poly.SetStats(False)
+        for k, (j, ilo, ihi) in enumerate(cells):
+            b = poly.AddBin(xedges[ilo], yedges[j], xedges[ihi+1], yedges[j+1])
+            poly.SetBinContent(b, vals[k])
+            poly.SetBinError(b, ers[k])
+        return poly
+    if outrootfile is not None:
+        f = ROOT.TFile.Open(outrootfile,'recreate')
+        histratio = make_poly('histratio', xbins, ybins)
+        histratio.SetTitle('data to simulation ratio')
+        histratio.Write()
+        f.Close()
+
+    # -------------------------------------------------------------------------------------
+    # Display coordinates, frame for the axes and ratio poly
+    # -------------------------------------------------------------------------------------
+    nxbins, nybins  = len(xbins)-1, len(ybins)-1
+    frame           = ROOT.TH2F('frame', '', nxbins, array('d', xbins), nybins, array('d', ybins))
+    frame.SetDirectory(0)
+    frame.SetStats(False)
+    dxbins, dybins  = xbins, ybins
+    if binmode=='equal':
+        frame, _, _ = ht.make_equal_width_2d(frame)
+        dxbins      = np.arange(nxbins+1, dtype=float)
+        dybins      = np.arange(nybins+1, dtype=float)
+    elif binmode!='default':
+        raise Exception('ERROR: binmode {} not supported for merged bins.'.format(binmode))
+    polyratio       = make_poly('polyratio', dxbins, dybins)
+
+    # axes layout (on the frame)
+    xax = frame.GetXaxis()
+    xax.SetLabelFont(10*labelfont+3)
+    xax.SetLabelSize(labelsize)
+    if xaxtitle is not None:
+        xax.SetTitle(xaxtitle)
+        xax.SetTitleFont(10*axtitlefont+3)
+        xax.SetTitleSize(axtitlesize)
+        xax.SetTitleOffset(xaxtitleoffset)
+    yax = frame.GetYaxis()
+    yax.SetLabelFont(10*labelfont+3)
+    yax.SetLabelSize(labelsize)
+    if yaxtitle is not None:
+        yax.SetTitle(yaxtitle)
+        yax.SetTitleFont(10*axtitlefont+3)
+        yax.SetTitleSize(axtitlesize)
+        yax.SetTitleOffset(yaxtitleoffset)
+    # z-axis layout (on the poly, which draws the palette)
+    polyratio.SetMinimum(0.8)
+    polyratio.SetMaximum(1.2)
+    ROOT.gStyle.SetPalette(ROOT.kBird)
+    zax = polyratio.GetZaxis()
+    zax.SetLabelFont(10*labelfont+3)
+    zax.SetLabelSize(labelsize)
+    frame.Draw('AXIS')
+    polyratio.Draw('COLZ SAME')
+
+    # -------------------------------------------------------------------------------------
+    # Cell outlines (thick for merged cells) and ticks at the swallowed fine bin edges
+    # -------------------------------------------------------------------------------------
+    keep = []
+    for (j, ilo, ihi) in cells:
+        box = ROOT.TBox(dxbins[ilo], dybins[j], dxbins[ihi+1], dybins[j+1])
+        box.SetFillStyle(0)
+        box.SetLineColor(ROOT.kBlack)
+        box.SetLineWidth(3 if ihi>ilo else 1)
+        box.Draw()
+        keep.append(box)
+        ticklength = 0.08*(dybins[j+1]-dybins[j])
+        for i in range(ilo+1, ihi+1):
+            for (y0, y1) in [(dybins[j], dybins[j]+ticklength), (dybins[j+1]-ticklength, dybins[j+1])]:
+                line = ROOT.TLine(dxbins[i], y0, dxbins[i], y1)
+                line.SetLineWidth(2)
+                line.Draw()
+                keep.append(line)
+    frame.Draw('AXIS SAME')
+
+    # -------------------------------------------------------------------------------------
+    # Title, values and errors, extra info and luminosity
+    # -------------------------------------------------------------------------------------
+    if title is not None:
+        ttitle = ROOT.TLatex()
+        ttitle.SetTextFont(10*titlefont+3)
+        ttitle.SetTextSize(titlesize)
+        ttitle.DrawLatexNDC(p1leftmargin,1-p1topmargin+0.02,title)
+    if writebincontents:
+        tvals = ROOT.TLatex()
+        tvals.SetTextFont(10*infofont+3)
+        tvals.SetTextSize(infosize)
+        tvals.SetTextAlign(22)
+        for k, (j, ilo, ihi) in enumerate(cells):
+            xcenter = (dxbins[ilo]+dxbins[ihi+1])/2.
+            ycenter = (dybins[j]+dybins[j+1])/2.
+            valstr  = '{0:.2f}'.format(vals[k])
+            erstr   = '{0:.2f}'.format(ers[k])
+            tvals.DrawLatex(xcenter,ycenter,'#splitline{'+valstr+'}{'+r'#pm'+erstr+'}')
+    if extrainfos is not None:
+        tinfo = ROOT.TLatex()
+        tinfo.SetTextFont(10*infofont+3)
+        tinfo.SetTextSize(infosize)
+        for i,info in enumerate(extrainfos):
+            vspace = 0.07*(float(infosize)/20)
+            tinfo.DrawLatexNDC(infoleft,infotop-(i+1)*vspace, info)
+    pt.drawLumi(
+            pad1,
+            extratext               =extracmstext,
+            cms_in_grid             =False,
+            cmstext_size_factor     =0.5,
+            cmstext_offset          =0.01,
+            lumitext                =lumistr,
+            lumitext_size_factor    =0.4,
+            lumitext_offset         =0.02
+    )
+
+    c1.Update()
+    c1.SaveAs(outfile)
+
+
 if __name__=='__main__':
 
     sys.stderr.write('### starting ###\n')
@@ -404,6 +617,31 @@ if __name__=='__main__':
                     print(msg)
         else:
             extrainfos      = args.extrainfos.split(',')
+
+    # merged bins: TH2Poly histograms, drawn with plotmcvsdata2d_merged
+    if 'mergeinfo' in indict:
+        if args.doextrainfos:
+            crit = indict['mergeinfo']['mergecriterion']
+            extrainfos.append('Merged bins: rel. unc. #leq {:.0f}%'.format(100*crit['maxrelerr']))
+        plotmcvsdata2d_merged(
+            indict['mchistlist'],
+            indict['datahistlist'],
+            args.outputfile,
+            indict['mergeinfo'],
+            xaxtitle        =args.xaxtitle,
+            yaxtitle        =args.yaxtitle,
+            title           =args.title,
+            lumistr         =lumistr,
+            extracmstext    =extracmstext,
+            binmode         ='equal',
+            outrootfile     =args.outrootfile,
+            extrainfos      =extrainfos,
+            infoleft        =infoleft,
+            infotop         =infotop,
+            p1rightmargin   =p1rightmargin
+        )
+        sys.stderr.write('### done ###\n')
+        sys.exit(0)
 
     plotmcvsdata2d(
             indict['mchistlist'], 
