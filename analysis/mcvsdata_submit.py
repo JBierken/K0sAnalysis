@@ -57,6 +57,7 @@ if __name__=='__main__':
     parser.add_argument(      '--runmode',    default='local',      choices=['local', 'condor'])
     parser.add_argument(      '--outrootfile',default=None)
     parser.add_argument(      '--fitstrategy', default='legacy',    choices=['legacy', 'adaptive'])
+    parser.add_argument(      '--normsource',  default='fit',       choices=['fit', 'binsum'])
     # merge bins of the main variable per bin of the secondary variable (2D variables only),
     # see compute_mergemap in mcvsdata_fill.py; 'off' gives the plain binning from the config
     parser.add_argument(      '--binmerge',    default='off',       choices=['off', 'auto'])
@@ -309,7 +310,9 @@ if __name__=='__main__':
                         cmd += ' --fitstrategy {}'.format(args.fitstrategy)
                         # add args for normalization
                         if norm['type'] is not None:            cmd += ' --normmode {}'.format(norm['type'])
-                        if norm['type'] in ['range', 'rangeperbin']: cmd += ' --normvariable {}'.format(normvarjson)
+                        if norm['type'] in ['range', 'rangeperbin']:
+                            cmd += ' --normvariable {}'.format(normvarjson)
+                            cmd += ' --normsource {}'.format(args.normsource)
                         if norm['type']=='eventyield':          cmd += ' --eventtreename nimloth'
                         # (hard-coded for now, maybe extend later)
                         # add args for background subtraction

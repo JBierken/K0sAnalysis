@@ -202,6 +202,13 @@ if __name__=='__main__':
                                 choices=[None, 'lumi', 'yield', 'range', 'rangeperbin', 'eventyield'])
     parser.add_argument(        '--normvariable',                   type=os.path.abspath,   default=None)
     parser.add_argument(        '--eventtreename',                                          default=None)
+    # where the yields for 'range'/'rangeperbin' come from:
+    #   fit:    a separate histogram (and, with a sideband variable, mass fit) of normvariable in its range;
+    #   binsum: the sum of the already filled (fitted) bins of the main variable inside the range,
+    #           so the normalization region closes exactly (requires normvariable == main variable
+    #           and the range edges to be bin edges of the main variable)
+    parser.add_argument(        '--normsource',                                             default='fit',
+                                choices=['fit', 'binsum'])
     # arguments for secondary binning
     parser.add_argument(        '--yvariable',                      type=os.path.abspath,   default=None) 
     parser.add_argument(        '--fitstrategy',                                        default='legacy',
@@ -303,6 +310,28 @@ if __name__=='__main__':
     if args.normmode=='rangeperbin' and yvariable is None:
         msg = 'ERROR: normalization mode rangeperbin requires a secondary variable (--yvariable).'
         raise Exception(msg)
+
+    # check the settings for --normsource binsum and find the main-variable bins in the normalization range
+    normbinrange = None # (first, last) main-variable bin index inside the normalization range
+    if args.normsource=='binsum' and args.normmode in ['range', 'rangeperbin']:
+        if normvariable['variable']!=variable['variable']:
+            msg = 'ERROR: --normsource binsum requires the normalization variable ({})'.format(normvariable['variable'])
+            msg += ' to be the main variable ({}).'.format(variable['variable'])
+            raise Exception(msg)
+        edgeidx = []
+        for edge in normvariable['bins']:
+            idx = np.nonzero(np.isclose(variable['bins'], edge))[0]
+            if len(idx)==0:
+                msg = 'ERROR: --normsource binsum requires the normalization range edge {}'.format(edge)
+                msg += ' to be a bin edge of the main variable {}.'.format(variable['bins'])
+                raise Exception(msg)
+            edgeidx.append(int(idx[0]))
+        normbinrange = (edgeidx[0], edgeidx[1]-1)
+        print('Normalization from the sum of main-variable bins {} to {} ({} < {} < {}).'.format(
+              normbinrange[0], normbinrange[1], variable['bins'][edgeidx[0]], variable['variable'],
+              variable['bins'][edgeidx[1]]))
+    elif args.normsource=='binsum':
+        print('WARNING: --normsource binsum only applies to normmode range or rangeperbin; ignoring it.')
 
     # set luminosity and xsection for simulation to 1 if no lumi scaling is requested
     if args.normmode is None:
@@ -736,6 +765,28 @@ if __name__=='__main__':
         simdict['conf_errors']  = np.clip(simdict['conf_errors'],       0, None)
 
     # ------------------------------------------------------------------------
+    # helper for --normsource binsum: sum of the filled (and clipped) counts
+    # in the main-variable bins inside the normalization range,
+    # returned per bin of the secondary variable (an array of length 1 for 1D histograms)
+    # ------------------------------------------------------------------------
+    def normrange_binsum(counts):
+        ifirst, ilast = normbinrange
+        if mergecells is not None:
+            # merged cells: one-dimensional array over the cells (j, ilo, ihi)
+            res = np.zeros(len(yvariable['bins'])-1)
+            for k, (j, ilo, ihi) in enumerate(mergecells):
+                inside  = (ilo>=ifirst and ihi<=ilast)
+                outside = (ihi<ifirst or ilo>ilast)
+                if not (inside or outside):
+                    msg = 'ERROR: merged cell (row {}, bins {}-{}) crosses the normalization range.'.format(j, ilo, ihi)
+                    raise Exception(msg)
+                if inside: res[j] += counts[k]
+            return res
+        if np.ndim(counts)==1:
+            return np.array([np.sum(counts[ifirst:ilast+1])])
+        return np.sum(counts[ifirst:ilast+1, :], axis=0)
+
+    # ------------------------------------------------------------------------
     # Apply Normalization:
     #     - now need to manage additional normalization of histograms.
     #       for normmode=None and normmode='lumi', no additional steps are needed;
@@ -767,7 +818,19 @@ if __name__=='__main__':
     # ------------------------------------------------------------------------
     # for normmode 'range', normalize sum of simulation to sum of data,
     # but the sum is calculated only for a given variable in given range
-    if args.normmode=='range':
+    if args.normmode=='range' and args.normsource=='binsum':
+        print('Normalizing simulation yield to data yield in range (sum of the filled bins)...')
+        datasum     = sum(np.sum(normrange_binsum(datadict['counts'])) for datadict in datain)
+        simsum      = sum(np.sum(normrange_binsum(simdict['counts']))  for simdict in simin)
+        scale       = datasum / simsum
+        print('  data = {:.6g}, sim = {:.6g}, scale = {:.6g}'.format(datasum, simsum, scale))
+        for simdict in simin:
+            simdict['counts']             = simdict['counts']*scale
+            simdict['errors']             = simdict['errors']*scale
+            simdict['confidences']        = simdict['confidences']*scale
+            simdict['conf_errors']        = simdict['conf_errors']*scale
+
+    if args.normmode=='range' and args.normsource=='fit':
         print('Normalizing simulation yield to data yield in range...')
     
         # Get Data count
@@ -859,7 +922,12 @@ if __name__=='__main__':
 
         # Get Data count per y bin
         datasum     = np.zeros(nybins)
-        for datadict in datain:
+        simsum      = np.zeros(nybins)
+        if args.normsource=='binsum':
+            print('  (from the sum of the filled bins in the normalization range)')
+            for datadict in datain: datasum += normrange_binsum(datadict['counts'])
+            for simdict in simin:   simsum  += normrange_binsum(simdict['counts'])
+        for datadict in (datain if args.normsource=='fit' else []):
             counts, _, _, _ = get_histogram(
                            datadict['file'],
                            args.treename,
@@ -876,8 +944,7 @@ if __name__=='__main__':
             datasum += np.clip(counts[0], 0, None)
 
         # Get Simulation count per y bin
-        simsum      = np.zeros(nybins)
-        for simdict in simin:
+        for simdict in (simin if args.normsource=='fit' else []):
             counts, _, _, _ = get_histogram(
                             simdict['file'],
                             args.treename,
@@ -1020,6 +1087,8 @@ if __name__=='__main__':
         # write normalization
         normalization_st  = ROOT.TNamed('normalization', str(args.normmode))
         normalization_st.Write()
+        normsource_st     = ROOT.TNamed('normsource', str(args.normsource))
+        normsource_st.Write()
         # write norm range
         if args.normmode in ['range', 'rangeperbin']:
             normrange_st    = ROOT.TVectorD(2)

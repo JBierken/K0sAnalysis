@@ -267,6 +267,8 @@ def make_equal_width_2d( hist, keeplabels=True ):
             newhist.SetBinContent(i,j,hist.GetBinContent(i,j))
             newhist.SetBinError(i,j,hist.GetBinError(i,j))
     # change labels to original bin labels
+    #   (the edges are stored in single precision (TH2F), so e.g. 1.6 comes back as
+    #    1.600000023841858; format with 6 significant digits to recover the config value)
     if keeplabels:
         xax = newhist.GetXaxis()
         xax.SetNdivisions(nxbins,0,0,ROOT.kFALSE)
@@ -274,10 +276,10 @@ def make_equal_width_2d( hist, keeplabels=True ):
         yax.SetNdivisions(nybins,0,0,ROOT.kFALSE)
         for i in range(nxbins+2):
             #print('setting x-axis label for bin {} to {}'.format(i,origxax.GetBinLowEdge(i)))
-            newhist.GetXaxis().ChangeLabel(i,-1,-1,-1,-1,-1,str(origxax.GetBinLowEdge(i)))
+            newhist.GetXaxis().ChangeLabel(i,-1,-1,-1,-1,-1,'{:.6g}'.format(origxax.GetBinLowEdge(i)))
         for i in range(nybins+2):
             #print('setting y-axis label for bin {} to {}'.format(i,origyax.GetBinLowEdge(i)))
-            newhist.GetYaxis().ChangeLabel(i,-1,-1,-1,-1,-1,str(origyax.GetBinLowEdge(i)))
+            newhist.GetYaxis().ChangeLabel(i,-1,-1,-1,-1,-1,'{:.6g}'.format(origyax.GetBinLowEdge(i)))
     return (newhist,newxbins,newybins)
 
 def transform_to_equal_width( value, origax ):
