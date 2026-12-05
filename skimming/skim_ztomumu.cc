@@ -83,8 +83,9 @@ const std::vector<PeriodBTagSettings> bTagSettingsTable = {
     { "run3",       "2025",         kUParT,         { noWP,     noWP,     noWP,       0.0246 } },
     { "run3",       "2026",         kUParT,         { noWP,     noWP,     noWP,       0.0246 } },
     // PLACEHOLDER: UParT SF for 2026               -> 2024 (UParT) values
-    // PLACEHOLDER: PNet 2024                       -> 2023BPix (PNet) value; only used to veto the 2024 Winter24 DY MC
-    //              (133X MiniAOD, no UParT scores) with "PNet", while 2024 data keeps the UParT veto (2026-11-29, temporary)
+    // PLACEHOLDER: PNet 2024                       -> 2023BPix (PNet) value; was only used (2026-11-29 to 2026-12-05) to veto
+    //              the 2024 Winter24 DY MC (133X MiniAOD, no UParT scores) with "PNet". The RunIII2024Summer24 DYto2Mu/DYto2E
+    //              samples that replaced it have UParT, so 2024 MC and data both use the default (UParT) veto again.
 };
 
 const PeriodBTagSettings& bTagSettings(const std::string& campaign, const std::string& year)

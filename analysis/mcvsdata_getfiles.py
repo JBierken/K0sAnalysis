@@ -34,6 +34,15 @@ def getfiles( filedir, includelist, version, check_exist=False, **kwargs ):
 # years that share the 2024 MC sample (order fixes which hash interval each year gets)
 MC2024_SHARED_YEARS = ['2024', '2025', '2026']
 
+# cross sections (pb) per MC directory; anything not listed is the inclusive DYto2L-2Jets_MLL-50 (6688 pb, XSDB).
+# PROVISIONAL: DYto2Mu = 6688/3 (one lepton flavour of the inclusive DYto2L sample, same generator setup).
+#              Replace with the XSDB/GenXSecAnalyzer value; it only matters for the lumi/yield normalizations.
+MCXSECTIONS = {
+    'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6': 6688.0/3,
+}
+def get_xsection(mcdir):
+    return MCXSECTIONS.get(mcdir, 6688.0)
+
 def getfiles_run3( filedir, includelist ):
     
     # initializations
@@ -70,35 +79,37 @@ def getfiles_run3( filedir, includelist ):
     mcdirdict['2023']               = ''
     mcdirdict['2023combined']       = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Summer23MiniAODv4-130X_mcRun3_2023_realistic_v14-v2'
     
-    # get MC samples for 2024 (inclusive DY, Winter24; shared with 2025/2026 via the lumi-weighted hash split).
-    # Until 2026-11-28 this was the RunIII2024Summer24 'Bin-MLL-50-PTLL-100' sample, a pT(ll) > 100 GeV slice.
-    # Note: Winter24 was generated with <nTrueInt> ~ 62, so pileup/2024-2026 use its own profile (make_pileup.py).
-    mcdirdict['2024']               = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    # get MC samples for 2024 (shared with 2025/2026 via the lumi-weighted hash split).
+    # Since 2026-12-05: RunIII2024Summer24 DYto2Mu (dimuon only, has UParT, <nTrueInt> 45.4).
+    # The matching DYto2E sample is not used: 0 of 20k events pass the Z->mumu skim. Z->tautau is in neither sample.
+    # 2026-11-28 to 2026-12-05: inclusive Run3Winter24 DYto2L (no UParT, <nTrueInt> ~ 62).
+    # Until 2026-11-28: the RunIII2024Summer24 'Bin-MLL-50-PTLL-100' sample, a pT(ll) > 100 GeV slice.
+    mcdirdict['2024']               = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
     
-    mcdirdict['2024C']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
-    mcdirdict['2024D']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
-    mcdirdict['2024E']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
-    mcdirdict['2024F']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
-    mcdirdict['2024G']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
-    mcdirdict['2024H']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
-    mcdirdict['2024I']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2024C']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
+    mcdirdict['2024D']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
+    mcdirdict['2024E']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
+    mcdirdict['2024F']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
+    mcdirdict['2024G']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
+    mcdirdict['2024H']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
+    mcdirdict['2024I']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
     
     # get MC samples for 2025 (2024 MC sample, lumi-weighted hash split, see get_mc_split_info)
-    mcdirdict['2025']               = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2025']               = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
     
-    mcdirdict['2025B']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
-    mcdirdict['2025C']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
-    mcdirdict['2025D']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
-    mcdirdict['2025E']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
-    mcdirdict['2025F']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
-    mcdirdict['2025G']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2025B']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
+    mcdirdict['2025C']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
+    mcdirdict['2025D']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
+    mcdirdict['2025E']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
+    mcdirdict['2025F']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
+    mcdirdict['2025G']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
 
     # get MC samples for 2026 (2024 MC sample, lumi-weighted hash split, see get_mc_split_info)
-    mcdirdict['2026']               = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2026']               = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
 
-    mcdirdict['2026A']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
-    mcdirdict['2026B']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
-    mcdirdict['2026D']              = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2'
+    mcdirdict['2026A']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
+    mcdirdict['2026B']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
+    mcdirdict['2026D']              = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
     
     datadirdict                     = {}
     
@@ -198,7 +209,7 @@ def getfiles_run3( filedir, includelist ):
         # Cross-section gathered from: https://xsecdb-xsdb-official.app.cern.ch/xsdb/?columns=67108863&currentPage=0&pageSize=10&searchQuery=DAS%3DDYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8 
         mcin                    = ([{  
                                     'file':         os.path.join(filedir, mcdir, filename),
-                                    'label':        eralabel+' sim.', 'xsection':6688.0,
+                                    'label':        eralabel+' sim.', 'xsection':get_xsection(mcdir),
                                     'luminosity':   lt.getlumi('run3', era)*1000,
                                     'era':          era, 
                                     'year':         year, 
@@ -231,7 +242,7 @@ def getfiles_run3( filedir, includelist ):
             
             mcin.append({   
                         'file':         os.path.join(filedir, mcdirdict[year], filename),
-                        'label':        eralabel+' sim.', 'xsection':6688.0,
+                        'label':        eralabel+' sim.', 'xsection':get_xsection(mcdirdict[year]),
                         'luminosity':   lt.getlumi('run3', year)*1000,
                         'era':          year, 
                         'year':         year, 
@@ -263,7 +274,7 @@ def getfiles_run3( filedir, includelist ):
             
             mcin.append({   
                         'file':         os.path.join(filedir, mcdirdict[year], filename),
-                        'label':        eralabel+' sim.', 'xsection':6688.0,
+                        'label':        eralabel+' sim.', 'xsection':get_xsection(mcdirdict[year]),
                         'luminosity':   lt.getlumi('run3', year)*1000,
                         'era':          year, 
                         'year':         year, 
@@ -296,7 +307,7 @@ def getfiles_run3( filedir, includelist ):
             
             mcin.append({   
                         'file':         os.path.join(filedir, mcdirdict[year], filename),
-                        'label':        eralabel+' sim.', 'xsection':6688.0,
+                        'label':        eralabel+' sim.', 'xsection':get_xsection(mcdirdict[year]),
                         'luminosity':   lt.getlumi('run3', year)*1000,
                         'era':          year, 
                         'year':         year, 

@@ -23,15 +23,17 @@ def get_args():
 # -------------------------------------------------------------------------
 # Eras whose MC profile is taken from the simulation sample itself (sum of the ntuplizer's
 # 'nTrueInteractions' histograms over all files) instead of from a mixing config.
-# 2024-2026 all use (a split of) the inclusive Winter24 DY sample, which was generated with a much
-# higher pileup (<nTrueInt> ~ 62) than the Summer24 mix config (~ 45), and CMSSW has no 13.6 TeV
-# Winter24 mix config.
+# 2024-2026 all use (a split of) the 2024 DY sample. Since 2026-12-05 that is the RunIII2024Summer24
+# DYto2Mu sample (<nTrueInt> 45.4, close to the Summer24 mix config). From 2026-11-28 to 2026-12-05 it
+# was the inclusive Winter24 DYto2L sample (<nTrueInt> ~ 62, no 13.6 TeV Winter24 mix config); its
+# files are kept as pileup/<year>/*_Winter24.root.
 # Since 2026-11-30 the 2022 and 2023 eras do the same: the mix configs used before did not match the
 # samples (2023preBPix: RunIII2023Summer24 mix <PU> 43.5 vs 50.9 in the Summer23 sample, giving
 # <w> = 1.38 and n_eff/N = 0.02; 2022: RunIII2022Summer24 mix 39.1 vs 37.5 in Summer22(EE)).
 # The combined '2022'/'2023' entries use the pre-EE/pre-BPix sample, like mcdirdict['2022combined'/'2023combined'].
 NTUPLEDIR = '/pnfs/iihe/cms/store/user/jbierken/K0sAnalysis/NTuples/MINIAOD/sim/'
 DY        = 'DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/'
+DY2024    = 'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6'
 mcSamples = {
         '2022preEE':    NTUPLEDIR + 'v1/' + DY + 'Run3Summer22MiniAODv4-130X_mcRun3_2022_realistic_v5-v5',
         '2022postEE':   NTUPLEDIR + 'v1/' + DY + 'Run3Summer22EEMiniAODv4-130X_mcRun3_2022_realistic_postEE_v6-v5',
@@ -39,9 +41,9 @@ mcSamples = {
         '2023preBPix':  NTUPLEDIR + 'v1/' + DY + 'Run3Summer23MiniAODv4-130X_mcRun3_2023_realistic_v14-v2',
         '2023postBPix': NTUPLEDIR + 'v1/' + DY + 'Run3Summer23BPixMiniAODv4-130X_mcRun3_2023_realistic_postBPix_v2-v4',
         '2023':         NTUPLEDIR + 'v1/' + DY + 'Run3Summer23MiniAODv4-130X_mcRun3_2023_realistic_v14-v2',
-        '2024':     NTUPLEDIR + 'v2/DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2',
-        '2025':     NTUPLEDIR + 'v2/DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2',
-        '2026':     NTUPLEDIR + 'v2/DYto2L-2Jets_MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8/Run3Winter24MiniAOD-133X_mcRun3_2024_realistic_v10-v2',
+        '2024':     NTUPLEDIR + 'v2/' + DY2024,
+        '2025':     NTUPLEDIR + 'v2/' + DY2024,
+        '2026':     NTUPLEDIR + 'v2/' + DY2024,
         }
 
 def mix_profile(mixname):
@@ -129,7 +131,7 @@ def make_pileup_mc(era,  base_dir=baseDir):
         from SimGeneral\
                 .MixingModule\
                 .mix_2023_25ns_RunIII2023Summer24_PoissonOOTPU_cfi import mix
-    # 2024-2026: see mcSamples above (the Summer24 mix config no longer matches the MC sample)
+    # 2024-2026: see mcSamples above (profile taken from the MC sample itself)
     else:
         print('Unrecognized era', args.era)
         sys.exit(0)
