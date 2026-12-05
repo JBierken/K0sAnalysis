@@ -35,10 +35,9 @@ def getfiles( filedir, includelist, version, check_exist=False, **kwargs ):
 MC2024_SHARED_YEARS = ['2024', '2025', '2026']
 
 # cross sections (pb) per MC directory; anything not listed is the inclusive DYto2L-2Jets_MLL-50 (6688 pb, XSDB).
-# PROVISIONAL: DYto2Mu = 6688/3 (one lepton flavour of the inclusive DYto2L sample, same generator setup).
-#              Replace with the XSDB/GenXSecAnalyzer value; it only matters for the lumi/yield normalizations.
+# DYto2Mu: 2240 pb (XSDB, checked 2026-12-05).
 MCXSECTIONS = {
-    'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6': 6688.0/3,
+    'DYto2Mu-2Jets_Bin-MLL-50_TuneCP5_13p6TeV_amcatnloFXFX-pythia8_RunIII2024Summer24MiniAODv6-150X_mcRun3_2024_realistic_v2-v6': 2240.0,
 }
 def get_xsection(mcdir):
     return MCXSECTIONS.get(mcdir, 6688.0)
