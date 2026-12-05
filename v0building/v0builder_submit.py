@@ -24,6 +24,9 @@ parser.add_argument(    '-o',   '--outputdir',                      required=Tru
 parser.add_argument(    '-s',   '--selection',  default='legacy')
 parser.add_argument(            '--transfer',   default=False,      action='store_true')
 parser.add_argument(            '--runmode',    default='condor',   choices=['local', 'condor'])
+parser.add_argument(            '--samples',    default=None,       nargs='+',
+                        help='only process input subdirectories whose relative path contains one of these strings'
+                            +' (output subdirectories of other samples are then left untouched)')
 args = parser.parse_args()
 
 # check selection name
@@ -46,8 +49,10 @@ for root,dirs,files in os.walk(args.inputdir):
     for dirname in dirs:
         dirname     = os.path.join(root,dirname)
         flist       = [f for f in os.listdir(dirname) if f[-5:]=='.root']
+        reldir      = os.path.relpath(dirname,args.inputdir)
+        if args.samples is not None and not any(x in reldir for x in args.samples): continue
         if len(flist)>0: 
-            inputfiles[os.path.relpath(dirname,args.inputdir)] = sorted(flist)
+            inputfiles[reldir] = sorted(flist)
             ninputfiles += len(flist)
 
 # print input files and ask for confirmation
@@ -90,4 +95,5 @@ if args.runmode=='local':
         os.system(  cmd)
 elif args.runmode=='condor':
     store_dir = CMSSW + '/src/K0sAnalysis/log_automatic_jobs/'
-    ct.submitCommandsAsCondorCluster(store_dir + 'cjob_v0builder', cmds, cmssw_version=CMSSW)
+    # 2 GB: the chunked v0builder peaks at ~0.85 GB (10k-entry chunks), leave headroom
+    ct.submitCommandsAsCondorCluster(store_dir + 'cjob_v0builder', cmds, cmssw_version=CMSSW, mem=2048)

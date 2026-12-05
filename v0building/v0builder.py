@@ -20,6 +20,159 @@ from v0selections import cospointing
 from v0selections import selection
 
 
+def build_chunk(branches, selection_name, isdata):
+  ### make the output trees (nimloth, celeborn, laurelin, telperion) for one chunk of events.
+  # Everything here is per event, so the result for a file is the concatenation of the chunks.
+  # Returns (trees, cutflow), with cutflow an ordered dict {name: count} including
+  # 'Before selection', the individual selections and 'all'.
+    # switch between older and newer variable naming conventions
+    #vnametype = 'old'
+    vnametype                 = 'new'
+    if vnametype=='new':
+      rpvsigkey               = 'RPVSig'
+      rbssigkey               = 'RBSSig'
+    elif vnametype=='old':
+      rpvsigkey               = 'RSigPV'
+      rbssigkey               = 'RSigBS'
+      branches['_V0NormChi2Pos'] = branches['_V0PtPos']*0.
+      branches['_V0NormChi2Neg'] = branches['_V0PtNeg']*0.
+
+    # make masks for V0 types
+    ksmask                    = (branches['_V0Type']==1)
+    lmask                     = (branches['_V0Type']==2)
+    lbarmask                  = (branches['_V0Type']==3)
+    lmask                     = (lmask | lbarmask)
+
+    # define extra variables
+  
+    # pointing angle wrt primary vertex
+    cospointingPV             = cospointing(branches, reference='primaryVertex')
+  
+    # pointing angle wrt beam spot
+    cospointingBS             = cospointing(branches, reference='beamSpot')
+  
+    # sum of track pt
+    ptSum                     = branches['_V0PtPos'] + branches['_V0PtNeg']
+
+    # deltaR between tracks
+    posp4                     = vector.zip({
+                                  'pt':               branches['_V0PtPos'],
+                                  'eta':              branches['_V0EtaPos'],
+                                  'phi':              branches['_V0PhiPos'],
+                                  'mass':             0.
+                              })
+    negp4                     = vector.zip({
+                                  'pt':               branches['_V0PtNeg'],
+                                  'eta':              branches['_V0EtaNeg'],
+                                  'phi':              branches['_V0PhiNeg'],
+                                  'mass':             0.
+                              })
+    trackdR                   = posp4.deltaR(negp4)
+
+    # make masks for quality selections
+    extra                     = {
+                                  'cospointingPV':    cospointingPV,
+                                  'cospointingBS':    cospointingBS
+                              }
+    (selmask, allmasks)       = selection(branches, selection_name, extra=extra, cutflow=True)
+
+    # fill nimloth
+    nimloth                   = {}
+    nimlothvars               = [
+                                  '_nimloth_Mll', 
+                                  '_nimloth_nJets',
+                                  '_beamSpotX', 
+                                  '_beamSpotY', 
+                                  '_beamSpotZ',
+                                  '_primaryVertexX', 
+                                  '_primaryVertexY', 
+                                  '_primaryVertexZ'
+                              ]
+    nimlothvars               += ['_runNb', '_lumiBlock', '_eventNb']
+    if not isdata: nimlothvars += ['_weight', '_nTrueInt']
+    for var in nimlothvars:   nimloth[var] = branches[var]
+
+    # fill celeborn
+    celeborn                  = {}
+    celebornvars              = [
+                                  '_celeborn_lPt', 
+                                  '_celeborn_lEta', 
+                                  '_celeborn_lPhi', 
+                                  '_celeborn_lCharge'
+                              ]
+    for var in celebornvars:  celeborn[var] = ak.flatten(branches[var])
+    celeborn['_runNb']        = np.repeat(branches['_runNb'], 2)
+    celeborn['_lumiBlock']    = np.repeat(branches['_lumiBlock'], 2)
+    celeborn['_eventNb']      = np.repeat(branches['_eventNb'], 2)
+    if not isdata:
+      celeborn['_weight']     = np.repeat(branches['_weight'], 2)
+      celeborn['_nTrueInt']   = np.repeat(branches['_nTrueInt'], 2)
+
+    # fill laurelin
+    laurelin                  = {}
+    laurelinmask              = (ksmask & selmask)
+    laurelin['_mass']         = ak.flatten(branches['_V0InvMass'][laurelinmask])
+    laurelin['_vertexX']      = ak.flatten(branches['_V0X'][laurelinmask])
+    laurelin['_vertexY']      = ak.flatten(branches['_V0Y'][laurelinmask])
+    laurelin['_vertexZ']      = ak.flatten(branches['_V0Z'][laurelinmask])
+    laurelin['_RPV']          = ak.flatten(branches['_V0RPV'][laurelinmask])
+    laurelin['_RBS']          = ak.flatten(branches['_V0RBS'][laurelinmask])
+    laurelin['_RPVSig']       = ak.flatten(branches['_V0'+rpvsigkey][laurelinmask])
+    laurelin['_RBSSig']       = ak.flatten(branches['_V0'+rbssigkey][laurelinmask])
+    laurelin['_pt']           = ak.flatten(branches['_V0Pt'][laurelinmask])
+    laurelin['_ptSum']        = ak.flatten(ptSum[laurelinmask])
+    laurelin['_eta']          = ak.flatten(branches['_V0Eta'][laurelinmask])
+    laurelin['_phi']          = ak.flatten(branches['_V0Phi'][laurelinmask])
+    laurelin['_nHitsPos']     = ak.flatten(branches['_V0NHitsPos'][laurelinmask])
+    laurelin['_nHitsNeg']     = ak.flatten(branches['_V0NHitsNeg'][laurelinmask])
+    laurelin['_ptPos']        = ak.flatten(branches['_V0PtPos'][laurelinmask])
+    laurelin['_ptNeg']        = ak.flatten(branches['_V0PtNeg'][laurelinmask])
+    laurelin['_normChi2Pos']  = ak.flatten(branches['_V0NormChi2Pos'][laurelinmask])
+    laurelin['_normChi2Neg']  = ak.flatten(branches['_V0NormChi2Neg'][laurelinmask])
+    laurelin['_trackdR']      = ak.flatten(trackdR[laurelinmask])
+    laurelin['_runNb']        = ak.flatten( (branches['_V0Pt'][laurelinmask]>-1.)*branches['_runNb'] )
+    laurelin['_lumiBlock']    = ak.flatten( (branches['_V0Pt'][laurelinmask]>-1.)*branches['_lumiBlock'] )
+    laurelin['_eventNb']      = ak.flatten( (branches['_V0Pt'][laurelinmask]>-1.)*branches['_eventNb'] )
+    #laurelin['_nVertices']   = nVertices
+    if not isdata:
+      laurelin['_weight']     = ak.flatten( (branches['_V0Pt'][laurelinmask]>-1.)*branches['_weight'] )
+      laurelin['_nTrueInt']   = ak.flatten( (branches['_V0Pt'][laurelinmask]>-1.)*branches['_nTrueInt'] )
+
+    # fill telperion
+    telperion                 = {}
+    telperionmask             = (lmask & selmask)
+    telperion['_mass']        = ak.flatten(branches['_V0InvMass'][telperionmask])
+    telperion['_vertexX']     = ak.flatten(branches['_V0X'][telperionmask])
+    telperion['_vertexY']     = ak.flatten(branches['_V0Y'][telperionmask])
+    telperion['_vertexZ']     = ak.flatten(branches['_V0Z'][telperionmask])
+    telperion['_RPV']         = ak.flatten(branches['_V0RPV'][telperionmask])
+    telperion['_RBS']         = ak.flatten(branches['_V0RBS'][telperionmask])
+    telperion['_RPVSig']      = ak.flatten(branches['_V0'+rpvsigkey][telperionmask])
+    telperion['_RBSSig']      = ak.flatten(branches['_V0'+rbssigkey][telperionmask])
+    telperion['_pt']          = ak.flatten(branches['_V0Pt'][telperionmask])
+    telperion['_ptSum']       = ak.flatten(ptSum[telperionmask])
+    telperion['_eta']         = ak.flatten(branches['_V0Eta'][telperionmask])
+    telperion['_phi']         = ak.flatten(branches['_V0Phi'][telperionmask])
+    telperion['_nHitsPos']    = ak.flatten(branches['_V0NHitsPos'][telperionmask])
+    telperion['_nHitsNeg']    = ak.flatten(branches['_V0NHitsNeg'][telperionmask])
+    telperion['_ptPos']       = ak.flatten(branches['_V0PtPos'][telperionmask])
+    telperion['_ptNeg']       = ak.flatten(branches['_V0PtNeg'][telperionmask])
+    telperion['_normChi2Pos'] = ak.flatten(branches['_V0NormChi2Pos'][telperionmask])
+    telperion['_normChi2Neg'] = ak.flatten(branches['_V0NormChi2Neg'][telperionmask])
+    telperion['_trackdR']     = ak.flatten(trackdR[telperionmask])
+    telperion['_runNb']       = ak.flatten( (branches['_V0Pt'][telperionmask]>-1.)*branches['_runNb'] )
+    telperion['_lumiBlock']   = ak.flatten( (branches['_V0Pt'][telperionmask]>-1.)*branches['_lumiBlock'] )
+    telperion['_eventNb']     = ak.flatten( (branches['_V0Pt'][telperionmask]>-1.)*branches['_eventNb'] )
+    if not isdata:
+      telperion['_weight']    = ak.flatten( (branches['_V0Pt'][telperionmask]>-1.)*branches['_weight'] )
+      telperion['_nTrueInt']  = ak.flatten( (branches['_V0Pt'][telperionmask]>-1.)*branches['_nTrueInt'] )
+
+
+    cutflow                   = {'Before selection': int(ak.count(selmask))}
+    for maskname, mask in allmasks.items(): cutflow[maskname] = int(np.sum(mask))
+    cutflow['all']            = int(np.sum(selmask))
+    return {'nimloth': nimloth, 'celeborn': celeborn, 'laurelin': laurelin, 'telperion': telperion}, cutflow
+
 if __name__=='__main__':
 
   # write starting tag (for automatic crash checking)
@@ -32,6 +185,8 @@ if __name__=='__main__':
   parser.add_argument('-s', '--selection',  default='legacy')
   parser.add_argument('-n', '--nevents',    default=-1,         type=int)
   parser.add_argument(      '--transfer',   default=False,      action='store_true')
+  parser.add_argument(      '--stepsize',   default=10000,      type=int,
+                        help='number of entries read and processed at once')
   args = parser.parse_args()
 
   # check selection_name
@@ -99,172 +254,47 @@ if __name__=='__main__':
     for b in tree.keys():
         if b.startswith('_V0'): branchnames.append(b)
 
-    # read the data
-    entry_stop              = None
+    # read and process the data in chunks of events (reading all V0 branches of a large file at
+    # once needs ~20 kB per event, e.g. > 7 GB for the 2024 DYto2Mu skims of ~0.5M events;
+    # with 10k entries per chunk the peak is ~0.85 GB for any file size)
+    entry_stop              = tree.num_entries
     if( args.nevents>0 and args.nevents<tree.num_entries ): entry_stop = args.nevents
     msg                     = 'Tree is found to have {} entries'.format(tree.num_entries)
-    msg                     += ' of which {} will be read'.format(entry_stop if entry_stop is not None 
-                                                                    else tree.num_entries)
+    msg                     += ' of which {} will be read'.format(entry_stop)
+    msg                     += ' in chunks of {} entries'.format(args.stepsize)
     print(                  msg)
-    print('Reading branches')
     sys.stdout.flush()
     sys.stderr.flush()
-    branches                = tree.arrays(branchnames, entry_stop=entry_stop)
+    chunks                  = []
+    cutflow                 = None
+    for branches in tree.iterate(branchnames, step_size=args.stepsize, entry_stop=entry_stop):
+        print('Processing chunk {}: {} entries'.format(len(chunks), len(branches)))
+        sys.stdout.flush()
+        trees, chunkcutflow = build_chunk(branches, args.selection, isdata)
+        chunks.append(trees)
+        if cutflow is None: cutflow = dict(chunkcutflow)
+        else:
+            for k in cutflow: cutflow[k] += chunkcutflow[k]
+        del branches
 
-  # switch between older and newer variable naming conventions
-  #vnametype = 'old'
-  vnametype                 = 'new'
-  if vnametype=='new':
-    rpvsigkey               = 'RPVSig'
-    rbssigkey               = 'RBSSig'
-  elif vnametype=='old':
-    rpvsigkey               = 'RSigPV'
-    rbssigkey               = 'RSigBS'
-    branches['_V0NormChi2Pos'] = branches['_V0PtPos']*0.
-    branches['_V0NormChi2Neg'] = branches['_V0PtNeg']*0.
-
-  # make masks for V0 types
-  ksmask                    = (branches['_V0Type']==1)
-  lmask                     = (branches['_V0Type']==2)
-  lbarmask                  = (branches['_V0Type']==3)
-  lmask                     = (lmask | lbarmask)
-
-  # define extra variables
-  print('Constructing auxiliary variables')
-  
-  # pointing angle wrt primary vertex
-  cospointingPV             = cospointing(branches, reference='primaryVertex')
-  
-  # pointing angle wrt beam spot
-  cospointingBS             = cospointing(branches, reference='beamSpot')
-  
-  # sum of track pt
-  ptSum                     = branches['_V0PtPos'] + branches['_V0PtNeg']
-
-  # deltaR between tracks
-  posp4                     = vector.zip({
-                                'pt':               branches['_V0PtPos'],
-                                'eta':              branches['_V0EtaPos'],
-                                'phi':              branches['_V0PhiPos'],
-                                'mass':             0.
-                            })
-  negp4                     = vector.zip({
-                                'pt':               branches['_V0PtNeg'],
-                                'eta':              branches['_V0EtaNeg'],
-                                'phi':              branches['_V0PhiNeg'],
-                                'mass':             0.
-                            })
-  trackdR                   = posp4.deltaR(negp4)
-
-  # make masks for quality selections
-  print('Performing selections')
-  extra                     = {
-                                'cospointingPV':    cospointingPV,
-                                'cospointingBS':    cospointingBS
-                            }
-  (selmask, allmasks)       = selection(branches, args.selection, extra=extra, cutflow=True)
+  # merge the chunks
+  if len(chunks)==0: raise Exception('ERROR: no entries read from {}'.format(args.inputfile))
+  output                    = {}
+  for treename in ['nimloth', 'celeborn', 'laurelin', 'telperion']:
+    output[treename]        = {var: (chunks[0][treename][var] if len(chunks)==1
+                                     else ak.concatenate([c[treename][var] for c in chunks]))
+                                for var in chunks[0][treename]}
+  nimloth, celeborn, laurelin, telperion = (output['nimloth'], output['celeborn'],
+                                            output['laurelin'], output['telperion'])
   print('Selection summary:')
-  print('  Before selection: {} candidates'.format(ak.count(selmask)))
-  for maskname, mask in allmasks.items():
-    print('  - {}: {}'.format(maskname, np.sum(mask)))
-  print('  -> Candidates passing all selections: {}'.format(np.sum(selmask)))
+  print('  Before selection: {} candidates'.format(cutflow['Before selection']))
+  for maskname in cutflow:
+    if maskname in ['Before selection', 'all']: continue
+    print('  - {}: {}'.format(maskname, cutflow[maskname]))
+  print('  -> Candidates passing all selections: {}'.format(cutflow['all']))
+  print('Found {} K0s candidates'.format(len(laurelin['_mass'])))
+  print('Found {} Lambda candidates'.format(len(telperion['_mass'])))
 
-  # fill nimloth
-  print('Filling per-event tree')
-  nimloth                   = {}
-  nimlothvars               = [
-                                '_nimloth_Mll', 
-                                '_nimloth_nJets',
-                                '_beamSpotX', 
-                                '_beamSpotY', 
-                                '_beamSpotZ',
-                                '_primaryVertexX', 
-                                '_primaryVertexY', 
-                                '_primaryVertexZ'
-                            ]
-  nimlothvars               += ['_runNb', '_lumiBlock', '_eventNb']
-  if not isdata: nimlothvars += ['_weight', '_nTrueInt']
-  for var in nimlothvars:   nimloth[var] = branches[var]
-
-  # fill celeborn
-  print('Filling per-lepton tree')
-  celeborn                  = {}
-  celebornvars              = [
-                                '_celeborn_lPt', 
-                                '_celeborn_lEta', 
-                                '_celeborn_lPhi', 
-                                '_celeborn_lCharge'
-                            ]
-  for var in celebornvars:  celeborn[var] = ak.flatten(branches[var])
-  celeborn['_runNb']        = np.repeat(branches['_runNb'], 2)
-  celeborn['_lumiBlock']    = np.repeat(branches['_lumiBlock'], 2)
-  celeborn['_eventNb']      = np.repeat(branches['_eventNb'], 2)
-  if not isdata:
-    celeborn['_weight']     = np.repeat(branches['_weight'], 2)
-    celeborn['_nTrueInt']   = np.repeat(branches['_nTrueInt'], 2)
-
-  # fill laurelin
-  print('Filling K0s tree')
-  laurelin                  = {}
-  laurelinmask              = (ksmask & selmask)
-  print('Found {} K0s candidates'.format(np.sum(laurelinmask)))
-  laurelin['_mass']         = ak.flatten(branches['_V0InvMass'][laurelinmask])
-  laurelin['_vertexX']      = ak.flatten(branches['_V0X'][laurelinmask])
-  laurelin['_vertexY']      = ak.flatten(branches['_V0Y'][laurelinmask])
-  laurelin['_vertexZ']      = ak.flatten(branches['_V0Z'][laurelinmask])
-  laurelin['_RPV']          = ak.flatten(branches['_V0RPV'][laurelinmask])
-  laurelin['_RBS']          = ak.flatten(branches['_V0RBS'][laurelinmask])
-  laurelin['_RPVSig']       = ak.flatten(branches['_V0'+rpvsigkey][laurelinmask])
-  laurelin['_RBSSig']       = ak.flatten(branches['_V0'+rbssigkey][laurelinmask])
-  laurelin['_pt']           = ak.flatten(branches['_V0Pt'][laurelinmask])
-  laurelin['_ptSum']        = ak.flatten(ptSum[laurelinmask])
-  laurelin['_eta']          = ak.flatten(branches['_V0Eta'][laurelinmask])
-  laurelin['_phi']          = ak.flatten(branches['_V0Phi'][laurelinmask])
-  laurelin['_nHitsPos']     = ak.flatten(branches['_V0NHitsPos'][laurelinmask])
-  laurelin['_nHitsNeg']     = ak.flatten(branches['_V0NHitsNeg'][laurelinmask])
-  laurelin['_ptPos']        = ak.flatten(branches['_V0PtPos'][laurelinmask])
-  laurelin['_ptNeg']        = ak.flatten(branches['_V0PtNeg'][laurelinmask])
-  laurelin['_normChi2Pos']  = ak.flatten(branches['_V0NormChi2Pos'][laurelinmask])
-  laurelin['_normChi2Neg']  = ak.flatten(branches['_V0NormChi2Neg'][laurelinmask])
-  laurelin['_trackdR']      = ak.flatten(trackdR[laurelinmask])
-  laurelin['_runNb']        = ak.flatten( (branches['_V0Pt'][laurelinmask]>-1.)*branches['_runNb'] )
-  laurelin['_lumiBlock']    = ak.flatten( (branches['_V0Pt'][laurelinmask]>-1.)*branches['_lumiBlock'] )
-  laurelin['_eventNb']      = ak.flatten( (branches['_V0Pt'][laurelinmask]>-1.)*branches['_eventNb'] )
-  #laurelin['_nVertices']   = nVertices
-  if not isdata:
-    laurelin['_weight']     = ak.flatten( (branches['_V0Pt'][laurelinmask]>-1.)*branches['_weight'] )
-    laurelin['_nTrueInt']   = ak.flatten( (branches['_V0Pt'][laurelinmask]>-1.)*branches['_nTrueInt'] )
-
-  # fill telperion
-  print('Filling Lambda tree')
-  telperion                 = {}
-  telperionmask             = (lmask & selmask)
-  print('Found {} Lambda candidates'.format(np.sum(telperionmask)))
-  telperion['_mass']        = ak.flatten(branches['_V0InvMass'][telperionmask])
-  telperion['_vertexX']     = ak.flatten(branches['_V0X'][telperionmask])
-  telperion['_vertexY']     = ak.flatten(branches['_V0Y'][telperionmask])
-  telperion['_vertexZ']     = ak.flatten(branches['_V0Z'][telperionmask])
-  telperion['_RPV']         = ak.flatten(branches['_V0RPV'][telperionmask])
-  telperion['_RBS']         = ak.flatten(branches['_V0RBS'][telperionmask])
-  telperion['_RPVSig']      = ak.flatten(branches['_V0'+rpvsigkey][telperionmask])
-  telperion['_RBSSig']      = ak.flatten(branches['_V0'+rbssigkey][telperionmask])
-  telperion['_pt']          = ak.flatten(branches['_V0Pt'][telperionmask])
-  telperion['_ptSum']       = ak.flatten(ptSum[telperionmask])
-  telperion['_eta']         = ak.flatten(branches['_V0Eta'][telperionmask])
-  telperion['_phi']         = ak.flatten(branches['_V0Phi'][telperionmask])
-  telperion['_nHitsPos']    = ak.flatten(branches['_V0NHitsPos'][telperionmask])
-  telperion['_nHitsNeg']    = ak.flatten(branches['_V0NHitsNeg'][telperionmask])
-  telperion['_ptPos']       = ak.flatten(branches['_V0PtPos'][telperionmask])
-  telperion['_ptNeg']       = ak.flatten(branches['_V0PtNeg'][telperionmask])
-  telperion['_normChi2Pos'] = ak.flatten(branches['_V0NormChi2Pos'][telperionmask])
-  telperion['_normChi2Neg'] = ak.flatten(branches['_V0NormChi2Neg'][telperionmask])
-  telperion['_trackdR']     = ak.flatten(trackdR[telperionmask])
-  telperion['_runNb']       = ak.flatten( (branches['_V0Pt'][telperionmask]>-1.)*branches['_runNb'] )
-  telperion['_lumiBlock']   = ak.flatten( (branches['_V0Pt'][telperionmask]>-1.)*branches['_lumiBlock'] )
-  telperion['_eventNb']     = ak.flatten( (branches['_V0Pt'][telperionmask]>-1.)*branches['_eventNb'] )
-  if not isdata:
-    telperion['_weight']    = ak.flatten( (branches['_V0Pt'][telperionmask]>-1.)*branches['_weight'] )
-    telperion['_nTrueInt']  = ak.flatten( (branches['_V0Pt'][telperionmask]>-1.)*branches['_nTrueInt'] )
 
   # write output trees to file
   print('Writing trees to output file')
