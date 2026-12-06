@@ -95,5 +95,7 @@ if args.runmode=='local':
         os.system(  cmd)
 elif args.runmode=='condor':
     store_dir = CMSSW + '/src/K0sAnalysis/log_automatic_jobs/'
-    # 2 GB: the chunked v0builder peaks at ~0.85 GB (10k-entry chunks), leave headroom
-    ct.submitCommandsAsCondorCluster(store_dir + 'cjob_v0builder', cmds, cmssw_version=CMSSW, mem=2048)
+    # 2 GB: the chunked v0builder peaks at ~0.85 GB (10k-entry chunks), leave headroom.
+    # A job normally takes a few minutes; hold it if it hangs (e.g. on /pnfs I/O) for an hour.
+    ct.submitCommandsAsCondorCluster(store_dir + 'cjob_v0builder', cmds, cmssw_version=CMSSW, mem=2048,
+                                     extra=ct.stallHoldLines(hours=1))

@@ -11,6 +11,10 @@
 import sys
 import os
 import argparse
+import filecmp
+import shutil
+import tempfile
+import time
 import numpy as np
 import uproot
 import awkward as ak
@@ -19,6 +23,26 @@ import vector
 from v0selections import cospointing
 from v0selections import selection
 
+
+def stage_out(src, dst, ntries=3, wait=30):
+  ### copy src to dst, read it back and compare; retry up to ntries times.
+  # The output is never written in place on /pnfs: uproot seeks back into the file when closing
+  # it, which the dCache NFS mount refuses ('PermissionError: Operation not permitted' on close)
+  # or hangs on forever (process in state D, wchan wait_on_commit), both seen on 2026-12-05.
+  # A plain sequential copy, as in the skim jobs, works.
+  for i in range(1, ntries+1):
+    try:
+      if os.path.exists(dst): os.remove(dst)
+      shutil.copyfile(src, dst)
+      if filecmp.cmp(src, dst, shallow=False):
+        print('Copied {} to {} (attempt {})'.format(src, dst, i))
+        return
+      sys.stderr.write('WARNING: copy of {} to {} does not match (attempt {})\n'.format(src, dst, i))
+    except OSError as e:
+      sys.stderr.write('WARNING: copy of {} to {} failed (attempt {}): {}\n'.format(src, dst, i, e))
+    time.sleep(wait)
+  if os.path.exists(dst): os.remove(dst)
+  raise Exception('ERROR: could not copy {} to {}'.format(src, dst))
 
 def build_chunk(branches, selection_name, isdata):
   ### make the output trees (nimloth, celeborn, laurelin, telperion) for one chunk of events.
@@ -211,9 +235,6 @@ if __name__=='__main__':
     os.system(              cmd)
     print('Done transfering input file.')
     args.inputfile          = tmpfile
-    # set new output file name
-    origoutputfile          = args.outputfile
-    args.outputfile         = tmpfile.replace('.root','_out.root')
 
   # open input file
   with uproot.open(args.inputfile) as f:
@@ -296,9 +317,13 @@ if __name__=='__main__':
   print('Found {} Lambda candidates'.format(len(telperion['_mass'])))
 
 
-  # write output trees to file
-  print('Writing trees to output file')
-  with uproot.recreate(args.outputfile) as f:
+  # write output trees to a file on local disk, then copy it to the destination (see stage_out)
+  localdir                  = tempfile.mkdtemp(prefix='v0builder_',
+                                dir=os.environ.get('_CONDOR_SCRATCH_DIR', os.environ.get('TMPDIR', '/tmp')))
+  localoutput               = os.path.join(localdir, os.path.basename(args.outputfile))
+  print('Writing trees to local output file {}'.format(localoutput))
+  sys.stdout.flush()
+  with uproot.recreate(localoutput) as f:
     f['nimloth']            = nimloth
     f['celeborn']           = celeborn
     f['laurelin']           = laurelin
@@ -308,14 +333,12 @@ if __name__=='__main__':
         f['hCounter']       = hcounter
         f['nTrueInteractions'] = ntrueint
 
-  # handle case of transfering output file
+  # copy the output to its destination
+  stage_out(localoutput, args.outputfile)
+  shutil.rmtree(localdir)
+
+  # handle case of transfering input file
   if args.transfer:
-    # move output to destination
-    cmd = 'mv {} {}'.format(args.outputfile, origoutputfile)
-    print('Transfering output file...')
-    print(cmd)
-    os.system(cmd)
-    print('Done transfering output file.')
     # remove temporary file
     cmd = 'rm {}'.format(tmpfile)
     print('Removing temporary file {}'.format(tmpfile))

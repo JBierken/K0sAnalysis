@@ -166,7 +166,8 @@ def submitCommandsAsCondorCluster(name, commands, stdout=None, stderr=None, log=
                         home=None,
                         proxy=None,
                         cmssw_version=None,
-                        jobflavour=None):
+                        jobflavour=None,
+                        extra=None):
     ### run several similar commands within a single cluster of jobs
     # note: each command must have the same executable and number of args, only args can differ!
     # note: commands can be a list of commands (-> a job will be submitted for each command)
@@ -196,7 +197,7 @@ def submitCommandsAsCondorCluster(name, commands, stdout=None, stderr=None, log=
     # (multiple queue statements per submit file are deprecated in condor 24 and removed in 25)
     makeJobDescription(name,shname,argstring='$(jobargs)',stdout=stdout,stderr=stderr,log=log,
                        cpus=cpus,mem=mem,disk=disk,proxy=proxy,
-                       jobflavour=jobflavour, queue=_queueFrom('jobargs', argstrings))
+                       jobflavour=jobflavour, queue=_queueFrom('jobargs', argstrings), extra=extra)
     # finally submit the job
     submitCondorJob(jdname)
 
