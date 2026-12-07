@@ -35,6 +35,7 @@ import os
 import sys
 import csv
 import json
+import re
 import argparse
 import numpy as np
 import uproot
@@ -533,6 +534,199 @@ def analyse_var(args, subdir, var, outdir):
     return summary, rows, m1, m23
 
 
+# Reading guide written into summary.md ({groups} and {maps} are filled in, {{ }} are literal braces)
+GUIDE = """
+## What is compared
+
+Two output trees of `mcvsdata_submit.py`, made with identical settings apart from `--fitstrategy
+legacy` / `--fitstrategy adaptive` (see `fitting/count_peak.py`). Only `bkgsideband` outputs are
+used: with `bkgdefault` no mass fit is done, so both strategies give identical histograms.
+
+Every number below is per **cell**: one bin of a 1D variable, or one (main variable, y variable)
+bin of a 2D variable, in one data-taking period. The data value of a cell is the fitted K0S
+yield, the simulation value is the fitted and normalized simulation yield, and "data/sim" (SF) is
+their ratio with the statistical errors of both added in quadrature. As in the analysis, the
+uncertainty of the normalization factor itself is not included.
+
+Data have no truth, so the comparison is built on consistency checks.
+
+### M1: era additivity (data only)
+
+A period is the disjoint union of its eras:
+{groups}
+
+A method that just counts (cut-and-count) is additive: in every cell, Σ_eras N_era = N_period
+exactly. A fit is not additive in general. If its bias depends on the statistics of the fitted
+histogram, the era fits (fewer events per cell) are biased differently from the period fit
+(more events), and Σ_eras N_era ≠ N_period. A failure of M1 therefore points to a
+statistics-dependent bias. A fixed model choice from N_eff thresholds produces exactly that: legacy
+fits a single Gaussian below 20000 effective entries and a double Gaussian above, and a single
+Gaussian undercounts a peak with tails by ~5–10% (`ADAPTIVE_STRATEGY_SUMMARY.md`, section 5). The
+typical legacy signature is then a one-sided *negative* frac (the eras get a single Gaussian, the
+period a double one) in cells whose yield lies between the two regimes.
+
+Quantities:
+- **frac** = Σ_eras N / N_period − 1. It does not depend on the error estimate: the main number.
+- **pull_c** = (Σ_eras N − N_period) / σ_common, with σ_common = √(σ_Σ² + σ_P²) built from the
+  *average* of the two strategies' errors in that cell, so both strategies are measured with the
+  same yardstick.
+- **pull_o**: the same with each strategy's own errors. Shown for completeness only: it flatters
+  the strategy with the larger errors (adaptive, see M2).
+
+Caveats:
+- Σ_eras N and N_period are fitted on the *same events*, so they are almost fully correlated. The
+  ideal is pull ≈ 0 (a narrow spike), **not** a unit-width Gaussian. An RMS of ~1 already means
+  that the non-additivity is as large as the statistical error of the cell.
+- M1 does not test whether the errors have the right size (coverage); that needs toys.
+- A bias that is the same fraction of the yield at all statistics passes M1.
+- 2022, 2023 and run3 are not fits of merged data (their files hold one histogram per
+  sub-period), and 2023postBPix has a single era, so they are not part of M1.
+
+### M2: error size
+
+σ_adaptive / σ_legacy per cell, for data and for simulation, over all single periods (every era,
+year and `combined` period present in both trees). Values > 1 mean that adaptive quotes the larger
+statistical error. Adaptive propagates the covariance of the model it selects (often pol2 and/or a
+double Gaussian), while legacy often uses a model with fewer free parameters, so larger adaptive
+errors are expected and not a problem by themselves.
+
+Read M1 together with M2: a better **frac** is a better accuracy; a better pull alone could come
+from larger errors.
+
+### M3: shift between the strategies
+
+Per cell and per quantity X ∈ {{data, simulation, data/sim}}:
+- **shift** = (X_adaptive − X_legacy) / σ_adaptive: the change in units of the adaptive
+  statistical error;
+- **rel** = X_adaptive / X_legacy − 1: the relative change.
+
+Both strategies fit the same events, so the shift is not a significance: the statistical
+fluctuation is common to both. Only the method differs, so |shift| ≳ 1 means that the choice of
+method changes the result by as much as its full statistical error. Expect small shifts in
+high-statistics cells (both fits describe the peak well) and larger ones at low and intermediate
+statistics.
+
+For data/sim, a change of the normalization factor (a fit of the normalization region, per y row
+with `normrangeperbin`) moves every cell of the histogram (or row) coherently, while its
+uncertainty is not part of σ. The SF shifts in units of σ are therefore inflated, most of all for
+`normrangeperbin`. Use **rel** for the SF.
+
+## Output layout
+
+```
+summary.md, summary.csv                 this file; the csv has the same numbers (one row per
+                                        variable with parent=ALL, then one per variable and M1 period)
+overview_<subdir>_m1_frac.png           M1 frac, all variables of <subdir> pooled
+overview_<subdir>_m1_pull_common.png    M1 pull_c, all variables of <subdir> pooled
+<subdir>/<variable>/                    per variable (output folder name of mcvsdata_submit.py)
+    m1_additivity_pull_common.png
+    m1_additivity_pull_own.png
+    m1_additivity_frac_vs_yield.png
+    m2_errorratio_vs_yield.png
+    m3_shift_{{data,sim,sf}}_vs_yield.png
+    m3_shift_hist.png
+    maps/                               per-period maps (2D variables) or profiles (1D variables)
+```
+
+The data fits do not depend on the normalization mode, so M1 and the data parts of M2/M3 are
+identical for, e.g., `..._normrange_...` and `..._normrangeperbin_...` of the same variable and
+binning. The overview plots count each data set once.
+
+## How to read the plots
+
+In all plots legacy is red (open markers) and adaptive blue (filled markers). Values outside the
+plotted range are put on the edge of the frame or in the edge bins of a histogram, so they stay
+visible.
+
+**overview_<subdir>_m1_frac.png** (start here). Histogram of frac over all cells of all variables
+and M1 periods. x: Σ_eras N / N_period − 1 (range ±0.3); the legend gives the number of cells and
+the median |frac|. Ideal: a spike at 0. Look at the width and at the tails: a tail on one side is a
+bias that depends on statistics.
+
+**overview_<subdir>_m1_pull_common.png**. The same cells in units of σ_common (range ±6); the
+legend gives the RMS. Ideal: a narrow spike at 0 (see the M1 caveats: not a unit Gaussian).
+Entries in the edge bins are cells where the summed eras miss the period by more than 6σ.
+
+**m1_additivity_pull_common.png**, **m1_additivity_pull_own.png**. The same as the overview, for
+one variable, in the common σ and in each strategy's own σ.
+
+**m1_additivity_frac_vs_yield.png**. One point per cell and M1 period: frac (y, ±0.5) against the
+adaptive data yield of the period in that cell (x, log). Shows *where* a strategy stops adding up.
+Expect both near 0 at high yield and more scatter at low yield. A coherent band away from 0 at
+intermediate yield is the model-switching bias described under M1.
+
+**maps/m1_frac_<period>_<strategy>.png** (2D variables). frac per cell for one period: main variable
+on x, y variable on y. Bins are drawn with equal size and labelled with their edges. The colour
+scale is ±0.2 and saturates beyond; the number in the cell is the unclipped value; white with
+"n/a" means no valid value (zero or non-finite yield). Compare the legacy and adaptive maps of the
+same period: the cells where legacy deviates are where the 2D data/sim maps of the two strategies
+should be expected to differ.
+
+**maps/m1_frac_<period>.png** (1D variables). frac per bin against the variable, both strategies on
+one plot (±0.2).
+
+**m2_errorratio_vs_yield.png**. σ_adaptive/σ_legacy (y, log, 0.3–10) per cell of every single
+period, for data (black) and simulation (orange), against the adaptive *data* yield of the cell
+(x; also for the simulation points, so that data and simulation of a cell share one x). A ratio of
+exactly 1 at very low yield is expected where both strategies use the same cut-and-count fallback
+(N_eff ≤ 50).
+
+**maps/m2_errratio_{{data,sim}}_<period>.png**. The same ratio per cell (colour 0–3), for the periods
+{maps}.
+
+**m3_shift_{{data,sim,sf}}_vs_yield.png**. shift (y, ±6) per cell of every single period against the
+data yield: at which statistics the two strategies give different answers.
+
+**m3_shift_hist.png**. Histograms of the shift for data (black), simulation (orange) and data/sim
+(blue, dashed), with their RMS.
+
+**maps/m3_shift_{{data,sim,sf}}_<period>.png**, **maps/m3_rel_{{data,sim,sf}}_<period>.png**. shift
+(colour ±3) and rel (colour ±0.2) per cell for one period: where the result changes between legacy
+and adaptive. Read them with the M1 maps of the same period:
+- a cell that moves in M3 *and* where legacy fails M1 is one where legacy is biased and adaptive
+  corrects it;
+- a cell that moves in M3 while both strategies pass M1 is a difference that M1 cannot decide.
+
+## Table columns
+
+| column | meaning |
+|---|---|
+| cells | (cell, M1 period) pairs with a valid value for both strategies |
+| med\\|frac\\| L/A | median of \\|Σ_eras N / N_period − 1\\| (M1), legacy / adaptive |
+| p90\\|frac\\| L/A | 90th percentile of the same: the tail, where the strategies differ most |
+| RMS pull_c L/A | RMS of the M1 pull in the common σ (ideal ≈ 0) |
+| n>3 L/A | cells with \\|pull_c\\| > 3 |
+| σA/σL data/sim | median σ_adaptive/σ_legacy (M2) |
+| M3 shift data/SF | RMS of (X_A − X_L)/σ_A over all cells of all single periods |
+| med\\|ΔSF\\| | median \\|SF_A/SF_L − 1\\| |
+| bad L/A | cells (all single periods) whose data, simulation or data/sim value is zero, negative or non-finite. This includes genuinely empty bins as well as failed fits, so compare the two columns rather than reading the absolute number. |
+| eras (per-period table) | number of eras summed |
+"""
+
+
+def overview_text(summaries, pooled_stats):
+    """Short automatic summary of the numbers of this run, for the top of summary.md."""
+    out = ['## Overview of this run\n']
+    for subdir, st in pooled_stats.items():
+        L, A = st['legacy'], st['adaptive']
+        out.append('- **{}**, all sideband variables pooled (each data set once): median |frac| '
+                   '{:.2%} (legacy) vs {:.2%} (adaptive), 90th percentile {:.2%} vs {:.2%}, '
+                   'RMS pull_c {:.2f} vs {:.2f}, cells with |pull_c| > 3: {}/{} vs {}/{}.'.format(
+                       subdir, L['medabsfrac'], A['medabsfrac'], L['p90absfrac'], A['p90absfrac'],
+                       L['rmspullc'], A['rmspullc'], L['n3'], L['n'], A['n3'], A['n']))
+    # the data (hence M1) do not depend on the normalization mode: list each data set once
+    worse = sorted({'{}/{}'.format(s['subdir'], re.sub(r'_norm[a-z]+_', '_norm*_', s['var']))
+                    for s in summaries
+                    if np.isfinite(s['adaptive_rmspullc']) and np.isfinite(s['legacy_rmspullc'])
+                    and (s['adaptive_rmspullc'] > s['legacy_rmspullc']
+                         or s['adaptive_p90absfrac'] > s['legacy_p90absfrac'])})
+    if worse:
+        out.append('- Variables where adaptive is *worse* in RMS pull_c or in the 90th percentile of '
+                   '|frac| (check these before generalizing): '
+                   + ', '.join('`{}`'.format(w) for w in worse) + '.')
+    return '\n'.join(out) + '\n'
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('-l', '--legacy', default=os.path.join(BASE, 'legacyFit'))
@@ -576,10 +770,17 @@ def main():
 
     os.makedirs(args.outdir, exist_ok=True)
     # overview plots per subdir
+    pooled_stats = {}
     for subdir, d in pooled.items():
         cat = {s: np.concatenate(d[s]['pullc']) if d[s]['pullc'] else np.array([]) for s in STRATS}
         catf = {s: np.concatenate(d[s]['frac']) if d[s]['frac'] else np.array([]) for s in STRATS}
         if cat['legacy'].size:
+            pooled_stats[subdir] = {st: {'n': int(cat[st].size),
+                                         'rmspullc': float(np.sqrt(np.mean(cat[st]**2))),
+                                         'n3': int(np.sum(np.abs(cat[st]) > 3)),
+                                         'medabsfrac': float(np.median(np.abs(catf[st]))),
+                                         'p90absfrac': float(np.percentile(np.abs(catf[st]), 90))}
+                                    for st in STRATS}
             plot_hists({s: (cat[s], COLORS[s], 1) for s in STRATS},
                        '(#Sigma_{eras} N - N_{period}) / #sigma_{common}',
                        os.path.join(args.outdir, 'overview_{}_m1_pull_common.png'.format(subdir)),
@@ -605,13 +806,10 @@ def main():
     with open(os.path.join(args.outdir, 'summary.md'), 'w') as f:
         f.write('# Legacy vs adaptive fit strategy\n\n')
         f.write('legacy: `{}`  \nadaptive: `{}`\n\n'.format(args.legacy, args.adaptive))
-        f.write('**M1** era additivity of the data yields, pooled over the periods {}. '
-                '|frac| = |Σ eras / period − 1| (median and 90th percentile); pull_c = (Σ eras − period)/σ in a common σ '
-                '(average of both strategies\' errors), RMS; n>3 = cells with |pull_c| > 3. '
-                'Σ eras and the period use the same events, so the ideal is 0, not a unit-width pull. '
-                '**M2** median σ_adaptive/σ_legacy per cell. **M3** RMS of (X_adaptive − X_legacy)/σ_adaptive '
-                'and median |X_A/X_L − 1| per cell, all periods. bad = cells with a non-finite or '
-                'non-positive data, simulation or data/sim value.\n\n'.format(', '.join(ERA_GROUPS)))
+        f.write(overview_text(summaries, pooled_stats))
+        f.write(GUIDE.format(groups='\n'.join('  - `{}` = {}'.format(k, ' + '.join(v)) for k, v in ERA_GROUPS.items()),
+                             maps=', '.join(MAP_PERIODS)))
+        f.write('\n## Results per variable\n\nColumns: see [Table columns](#table-columns). L = legacy, A = adaptive.\n\n')
         f.write('| variable | cells | med\\|frac\\| L | med\\|frac\\| A | p90\\|frac\\| L | p90\\|frac\\| A | RMS pull_c L | RMS pull_c A '
                 '| n>3 L | n>3 A | σA/σL data | σA/σL sim | M3 shift data | M3 shift SF | med\\|ΔSF\\| | bad L | bad A |\n')
         f.write('|' + '---|' * 17 + '\n')
