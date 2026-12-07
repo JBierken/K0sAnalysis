@@ -106,6 +106,18 @@ def peak_mean_limits(fitrange):
     width                   = high - low
     return (round(low + width/12., 6), round(high - width/4., 6))
 
+### allowed range of the gaussian width(s)
+SIGMA_MIN_BINFRACTION       = 0.5
+SIGMA_MAX                   = 0.03
+def peak_sigma_limits(hist):
+    # lower limit: half the (first) bin width of the fitted histogram, rounded to 1e-6.
+    # A narrower Gaussian can be fitted onto a single bin that fluctuates up, instead of the real peak
+    # (seen in low-statistics K0S bins; the reason for the 2 MeV limit of 2025-10-03, 8c8defa).
+    # For the K0S binning (0.44-0.56 GeV, 30 bins of 4 MeV) this is exactly that 2 MeV; for the
+    # Lambda binning (1.08-1.15 GeV, 30 bins of 2.33 MeV) it is 1.17 MeV instead of 2 MeV, where the
+    # narrow Lambda core (~1.7 MeV in 2022postEE data) sat at the limit (since 2026-12-07).
+    return (round(SIGMA_MIN_BINFRACTION*hist.GetBinWidth(1), 6), SIGMA_MAX)
+
 def poly_plus_gauss_fit(hist, fitrange, initialguesses, optionstring="RMSE0", funcname="fitfunc",
                         xcenter=0., xscale=1.):
     # args: - histogram to be fitted on
@@ -124,7 +136,7 @@ def poly_plus_gauss_fit(hist, fitrange, initialguesses, optionstring="RMSE0", fu
         fitfunc.SetParError(i,0)                                # Set initial error to zero (before fit)
     fitfunc.SetParLimits(0, *peak_mean_limits(fitrange))        # Set range for where gaussian mean can be
     fitfunc.SetParLimits(1, 0.,     initialguesses[1]*100)      # Set minimal Amplitude to zero
-    fitfunc.SetParLimits(2, 2e-3,   0.03)                       # Set (non-zero) mimimal sigma value
+    fitfunc.SetParLimits(2, *peak_sigma_limits(hist))           # Set (non-zero) mimimal sigma value
     
     fitresult               = hist.Fit(fitfunc, optionstring)
     paramdict               = collections.OrderedDict()
@@ -175,9 +187,9 @@ def poly_plus_doublegauss_fit(hist, fitrange, initialguesses, optionstring="RMSE
         fitfunc.SetParError(i,0)                                # Set initial error to zero (before fit)
     fitfunc.SetParLimits(0, *peak_mean_limits(fitrange))        # Set range for where gaussian mean can be
     fitfunc.SetParLimits(1, 0.,     initialguesses[1]*100)      # Set minimal Amplitude to zero
-    fitfunc.SetParLimits(2, 2e-3,   0.03)                       # Set (non-zero) mimimal sigma value
+    fitfunc.SetParLimits(2, *peak_sigma_limits(hist))           # Set (non-zero) mimimal sigma value
     fitfunc.SetParLimits(3, 0.,     initialguesses[3]*100)      # Set minimal Amplitude to zero
-    fitfunc.SetParLimits(4, 2e-3,   0.03)                       # Set (non-zero) mimimal sigma value
+    fitfunc.SetParLimits(4, *peak_sigma_limits(hist))           # Set (non-zero) mimimal sigma value
     
     fitresult                   = hist.Fit(fitfunc, optionstring)
     paramdict                   = collections.OrderedDict()
