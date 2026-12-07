@@ -118,6 +118,11 @@ def getminmax(datahist, mchist, yaxlog, margin=True):
     if not yaxlog:
         if margin: histmax *= 1.5
         return (0, histmax)
+    # nothing positive to show on a log scale (e.g. all bins empty): use a fixed range instead of
+    # dividing by zero below (crashed the Lambda sideband plots before 2026-12-07)
+    if not histmax > 0:
+        sys.stderr.write('WARNING in getminmax: no positive bin content, using a fixed log range\n')
+        return (0.1, 10.)
     # find minimum (manually to avoid zero and small dummy values)
     histmin = histmax
     for i in range(1,mchist.GetNbinsX()+1):

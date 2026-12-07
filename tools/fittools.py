@@ -95,6 +95,17 @@ def poly_plus_gauss(x, par, degree=-1, xcenter=0., xscale=1.):
     arg1 = (x[0]-par[0])/par[2]
     return res + par[1]*np.exp(-0.5*arg1*arg1)
 
+### allowed range of the gaussian mean, derived from the fit window
+def peak_mean_limits(fitrange):
+    # [low + width/12, high - width/4] of the fit window, rounded to 1e-6 (to avoid floating point noise).
+    # For the K0S window 0.44-0.56 GeV this is exactly the 0.45-0.53 GeV used since 2025-10-03 (8c8defa);
+    # for the Lambda window 1.08-1.15 GeV it is 1.085833-1.1325 GeV (PDG mass 1.115683 GeV).
+    # Until 2026-12-07 0.45-0.53 was hard-coded for every fit, so no Lambda peak could be fitted
+    # (all Lambda sideband-subtracted results since 2025-10-03 were zero or NaN).
+    low, high               = float(fitrange[0]), float(fitrange[1])
+    width                   = high - low
+    return (round(low + width/12., 6), round(high - width/4., 6))
+
 def poly_plus_gauss_fit(hist, fitrange, initialguesses, optionstring="RMSE0", funcname="fitfunc",
                         xcenter=0., xscale=1.):
     # args: - histogram to be fitted on
@@ -111,7 +122,7 @@ def poly_plus_gauss_fit(hist, fitrange, initialguesses, optionstring="RMSE0", fu
     for i,val in enumerate(initialguesses):
         fitfunc.SetParameter(i,val)
         fitfunc.SetParError(i,0)                                # Set initial error to zero (before fit)
-    fitfunc.SetParLimits(0, 0.45,   0.53)                       # Set range for where gaussian mean can be
+    fitfunc.SetParLimits(0, *peak_mean_limits(fitrange))        # Set range for where gaussian mean can be
     fitfunc.SetParLimits(1, 0.,     initialguesses[1]*100)      # Set minimal Amplitude to zero
     fitfunc.SetParLimits(2, 2e-3,   0.03)                       # Set (non-zero) mimimal sigma value
     
@@ -162,7 +173,7 @@ def poly_plus_doublegauss_fit(hist, fitrange, initialguesses, optionstring="RMSE
     for i,val in enumerate(initialguesses):
         fitfunc.SetParameter(i,val)
         fitfunc.SetParError(i,0)                                # Set initial error to zero (before fit)
-    fitfunc.SetParLimits(0, 0.45,   0.53)                       # Set range for where gaussian mean can be
+    fitfunc.SetParLimits(0, *peak_mean_limits(fitrange))        # Set range for where gaussian mean can be
     fitfunc.SetParLimits(1, 0.,     initialguesses[1]*100)      # Set minimal Amplitude to zero
     fitfunc.SetParLimits(2, 2e-3,   0.03)                       # Set (non-zero) mimimal sigma value
     fitfunc.SetParLimits(3, 0.,     initialguesses[3]*100)      # Set minimal Amplitude to zero
