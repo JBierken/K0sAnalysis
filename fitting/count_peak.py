@@ -223,21 +223,82 @@ def _signal_integral_and_error(fitres, model, fitrange):
     return integral, error
 
 
-def _peak_count_from_fit(globfit, globres, backfit, model, fitrange, binwidth):
+def _peak_count_from_fit(globfit, globres, backfit, model, fitrange, binwidth, info=None):
     # number of instances in the peak (and its uncertainty) from a signal+background fit
+    # info: optional dict, filled with the fallback flags (see fit records below)
     params = globres.GetParams()
     cov = globres.GetCovarianceMatrix()
     total_error = globfit.IntegralError(fitrange[0], fitrange[1], params, cov.GetMatrixArray()) / binwidth
+    if info is not None:
+        info['full_integral_fallback'] = 0
+        info['signal_error_fallback'] = 0
     # background component unphysical: count the full fit integral (with its own error)
     if backfit.GetMinimum(fitrange[0], fitrange[1]) < -5:
         npeak = globfit.Integral(fitrange[0], fitrange[1]) / binwidth
+        if info is not None:
+            info['full_integral_fallback'] = 1
         return npeak, total_error
     integral, error = _signal_integral_and_error(globres, model, fitrange)
     if not np.isfinite(error):
         print('WARNING in count_peak: signal integral error not computable'
               + ' (invalid covariance matrix?), using the error on the full fit integral instead')
         error = total_error * binwidth
+        if info is not None:
+            info['signal_error_fallback'] = 1
     return integral / binwidth, error / binwidth
+
+
+# -------------------------------------------------------------------------------------
+# Fit records (diagnostics per mass fit, used for the legacy vs adaptive comparison):
+#   if gargs contains a dict under 'fitrecord', count_peak and count_peak_adaptive fill it
+#   with the quantities below; the returned counts are not affected.
+# -------------------------------------------------------------------------------------
+# relative tolerance to call a fitted parameter "at its limit"
+_LIMIT_RTOL = 1e-3
+
+
+def _at_limit(value, limits):
+    if not np.isfinite(value):
+        return 0
+    span = limits[1] - limits[0]
+    return int(abs(value - limits[0]) <= _LIMIT_RTOL * span or abs(value - limits[1]) <= _LIMIT_RTOL * span)
+
+
+def _fit_record(prefix, fitfunc, fitres, hist=None, fitrange=None, model=None):
+    # chi2, ndf, status digits and covariance status of one fit; for signal fits
+    # (model given) also the peak mean and width(s) and whether they are at their limits
+    chi2, ndf, _ = _fit_quality(fitfunc)
+    status, migrad, hesse, covstatus = _fit_status(fitres)
+    rec = {
+        prefix + 'chi2': chi2,
+        prefix + 'ndf': ndf,
+        prefix + 'prob': float(ROOT.TMath.Prob(chi2, ndf)) if (ndf > 0 and np.isfinite(chi2)) else np.nan,
+        prefix + 'status': -1 if status is None else status,
+        prefix + 'migrad': -1 if migrad is None else migrad,
+        prefix + 'hesse': -1 if hesse is None else hesse,
+        prefix + 'covstatus': -1 if covstatus is None else covstatus,
+    }
+    if model is not None:
+        mean = float(fitfunc.GetParameter(0))
+        sigmas = [abs(float(fitfunc.GetParameter(2)))]
+        if model == 'double':
+            sigmas.append(abs(float(fitfunc.GetParameter(4))))
+        sigmas.sort()
+        meanlim = ft.peak_mean_limits(fitrange)
+        siglim = ft.peak_sigma_limits(hist)
+        amps = [float(fitfunc.GetParameter(1))]
+        if model == 'double':
+            amps.append(float(fitfunc.GetParameter(3)))
+        ampfloor = 1e-3 * max(float(hist.GetMaximum()), 1e-12)
+        rec.update({
+            prefix + 'amp_zero': int(any(a <= ampfloor for a in amps)),
+            prefix + 'mean': mean,
+            prefix + 'sigma1': sigmas[0],
+            prefix + 'sigma2': sigmas[1] if len(sigmas) > 1 else np.nan,
+            prefix + 'mean_atlimit': _at_limit(mean, meanlim),
+            prefix + 'sigma_atlimit': int(any(_at_limit(s, siglim) for s in sigmas)),
+        })
+    return rec
 
 
 def _make_signal_fit(hist, fitrange, fitcenter, model, background_params, background_degree, funcname,
@@ -321,8 +382,20 @@ def count_peak(hist, label, extrainfo, gargs, mode='subtract'):
     # Else                              --> use quadratic background
     if(hist.GetEffectiveEntries() <= 1000): guess = [0., 0.]
     else:                                   guess = [0.,0.,0.]
-    backfit, paramdict, backfitobj = ft.poly_fit(histclone, fitrange, guess, "MSE0")
-    
+    backfit, paramdict, backfitobj, backres = ft.poly_fit(histclone, fitrange, guess, "MSE0", return_fitresult=True)
+
+    # optional fit record (diagnostics only, see _fit_record)
+    record = gargs.get('fitrecord')
+    if record is not None:
+        record.update({
+            'strategy': 'legacy',
+            'neff': float(hist.GetEffectiveEntries()),
+            'nwindow': float(hist.Integral()),
+            'bkg_deg': len(guess)-1,
+            'selection': 'threshold',
+        })
+        record.update(_fit_record('bkg_', backfit, backres))
+
     if gargs['helpdir'] is not None:
         lumitext    = '' if gargs['lumi'] is None else '{0:.3g} '.format(float(gargs['lumi'])/1000.) + 'fb^{-1} (13.6 TeV)'
         outfile     = os.path.join(gargs['helpdir'], hist.GetName().replace(' ','_')+'_bck.png')
@@ -366,8 +439,14 @@ def count_peak(hist, label, extrainfo, gargs, mode='subtract'):
             else:                                   guess += [paramdict['a0'],paramdict['a1'], paramdict['a2']]     # background estimate
            
             globfit, paramdict, globfitobj, globres = ft.poly_plus_doublegauss_fit(hist, fitrange, guess)
-            print(paramdict) 
-        
+            print(paramdict)
+
+        if record is not None:
+            legacy_model = 'single' if hist.GetEffectiveEntries() <= singleGauss else 'double'
+            record.update({'sig_model': legacy_model,
+                           'sig_bkgdeg': 1 if hist.GetEffectiveEntries() <= 1000 else 2})
+            record.update(_fit_record('sig_', globfit, globres, hist=hist, fitrange=fitrange, model=legacy_model))
+
         # separate background component of fit
         if(hist.GetEffectiveEntries() <= 1000):  
             backfit2 = ROOT.TF1("fitfunc","pol1(0)", fitrange[0], fitrange[1])
@@ -446,7 +525,8 @@ def count_peak(hist, label, extrainfo, gargs, mode='subtract'):
             # full fit integral if the background component is unphysical)
             signal_model                                        = 'single' if hist.GetEffectiveEntries() <= singleGauss else 'double'
             npeak, npeak_error                                  = _peak_count_from_fit(globfit, globres, backfit2, signal_model,
-                                                                                       fitrange, sidexbinwidth)
+                                                                                       fitrange, sidexbinwidth, info=record)
+            if record is not None: record['method'] = 'fit'
 
             # Calculate peak width and error for confidence study
             confidence                                          = float(abs(globfit2.GetParameter(2)))
@@ -467,7 +547,10 @@ def count_peak(hist, label, extrainfo, gargs, mode='subtract'):
             # Calculate peak width and error for confidence study
             confidence                                          = float(abs(histclone2.GetRMS()))
             conf_error                                          = float(abs(histclone2.GetRMSError()))
-        
+            if record is not None: record['method'] = 'cutcount'
+
+        if record is not None:
+            record.update({'npeak': float(npeak), 'npeak_error': float(npeak_error)})
         print(f'Integral = ',   npeak,      ' +- ', npeak_error)
         print(f'Confidence = ', confidence, ' +- ', conf_error )
 
@@ -542,6 +625,18 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
     backfit = best_backfit['fitfunc']
     paramdict = best_backfit_params
 
+    # optional fit record (diagnostics only, see _fit_record)
+    record = gargs.get('fitrecord')
+    if record is not None:
+        record.update({
+            'strategy': 'adaptive',
+            'neff': float(hist.GetEffectiveEntries()),
+            'nwindow': float(hist.Integral()),
+            'bkg_deg': best_backfit_degree,
+            'bkg_selection': best_backfit['selection'],
+        })
+        record.update(_fit_record('bkg_', backfit, best_backfit['fitres']))
+
     if gargs['helpdir'] is not None:
         outfile     = os.path.join(gargs['helpdir'], hist.GetName().replace(' ','_')+'_bck.png')
         pft.plot_fit(hist, outfile,
@@ -588,6 +683,14 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
         globres = best_signal['fitres']
         signal_model = best_signal['model']
         signal_background_degree = best_signal['background_degree']
+
+        if record is not None:
+            record.update({'sig_model': signal_model,
+                           'sig_bkgdeg': signal_background_degree,
+                           'selection': best_signal['selection'],
+                           'n_usable': int(sum(c['usable'] for c in signal_candidates)),
+                           'n_candidates': len(signal_candidates)})
+            record.update(_fit_record('sig_', globfit, globres, hist=hist, fitrange=fitrange, model=signal_model))
 
         print('Adaptive signal fit: {} + pol{} with chi2/ndf = {:.4g}/{:d} = {:.4g}'.format(
             signal_model, signal_background_degree, best_signal['chi2'], best_signal['ndf'], best_signal['chi2_ndf']))
@@ -654,10 +757,14 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
     if mode == 'subtract' or mode == 'hybrid':
         if hist.GetEffectiveEntries() > 50 and best_signal is not None:
             npeak, npeak_error = _peak_count_from_fit(globfit, globres, backfit2, signal_model,
-                                                      fitrange, sidexbinwidth)
+                                                      fitrange, sidexbinwidth, info=record)
             confidence = float(abs(globfit2.GetParameter(2)))
             conf_error = float(abs(globfit2.GetParError(2)))
+            if record is not None:
+                record['method'] = 'fit'
         else:
+            if record is not None:
+                record['method'] = 'cutcount'
             histclone2 = hist.Clone()
             if backfit.GetMinimum(fitrange[0],fitrange[1]) > 0:
                 histclone2.Add(backfit,-1)
@@ -671,6 +778,8 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
             confidence = float(abs(histclone2.GetRMS()))
             conf_error = float(abs(histclone2.GetRMSError()))
 
+        if record is not None:
+            record.update({'npeak': float(npeak), 'npeak_error': float(npeak_error)})
         print(f'Integral = ',   npeak,      ' +- ', npeak_error)
         print(f'Confidence = ', confidence, ' +- ', conf_error )
 
@@ -702,7 +811,8 @@ def count_peak_compare(hist, label, extrainfo, gargs, mode='subtract'):
     compare_gargs = dict(gargs)
     compare_gargs['helpdir'] = None
     compare_gargs['helpdir2'] = None
-    
+    compare_gargs['fitrecord'] = None
+
     # Get adaptive result with metadata
     adaptive_result = count_peak_adaptive(hist, label, extrainfo, compare_gargs, mode=mode, return_metadata=True)
     
@@ -753,7 +863,8 @@ def count_peak_compare(hist, label, extrainfo, gargs, mode='subtract'):
 def count_peak_unbinned(values, weights, variable, mode='subtract',
                         label=None, lumi=None, extrainfo=None,
                         histname='sideband', plotdir=None,
-                        fit_strategy='legacy'):
+                        fit_strategy='legacy', fitrecord=None):
+    # fitrecord: optional dict, filled with fit diagnostics (see _fit_record); counts are unaffected
     # make a ROOT histogram with the values and weights
     counts  = np.histogram(values, variable['bins'], weights=weights)[0]
     errors  = np.sqrt(np.histogram(values, variable['bins'], weights=np.power(weights,2))[0])
@@ -787,6 +898,7 @@ def count_peak_unbinned(values, weights, variable, mode='subtract',
     fitinfo['helpdir']      = plotdir
     fitinfo['helpdir2']     = singleGaussdir
     fitinfo['fitstrategy']  = fit_strategy
+    fitinfo['fitrecord']    = fitrecord
 
     # decorate extrainfo so plots display which fit strategy was used
     if extrainfo is None:

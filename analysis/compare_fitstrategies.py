@@ -98,6 +98,10 @@ class Result(object):
                 path, len(data), len(sim)))
         self.data, self.sim = data[0], sim[0]
         self.xtitle, self.ytitle = self._label(path, 'variable.json'), self._label(path, 'yvariable.json')
+        # per-fit diagnostics (M4), only in outputs made since the fit records were added
+        self.fitinfo = None
+        if 'fitinfo' in f:
+            self.fitinfo = json.loads(str(f['fitinfo'].member('fTitle')))
         with np.errstate(all='ignore'):
             d, ed = self.data
             s, es = self.sim
@@ -276,7 +280,8 @@ def plot_hists(arrays, xtitle, outfile, title, xrange_=(-6, 6), nbins=48, unitga
     c.Close()
 
 
-def plot_scatter(series, ytitle, outfile, title, yrange_=None, hline=None, logy=False):
+def plot_scatter(series, ytitle, outfile, title, yrange_=None, hline=None, logy=False,
+                 xtitle='data K^{0}_{S} yield in cell (adaptive)'):
     """y vs data yield of the cell (log x), one graph per series ({label: (x, y, color, marker)})."""
     c = _canvas('c')
     c.SetLogx()
@@ -293,7 +298,7 @@ def plot_scatter(series, ytitle, outfile, title, yrange_=None, hline=None, logy=
         pad = 0.2 * (hi - lo) if hi > lo else 1
         yrange_ = (lo - pad, hi + pad)
     frame = c.DrawFrame(xlo, yrange_[0], xhi, yrange_[1])
-    frame.GetXaxis().SetTitle('data K^{0}_{S} yield in cell (adaptive)')
+    frame.GetXaxis().SetTitle(xtitle)
     frame.GetYaxis().SetTitle(ytitle)
     leg = ROOT.TLegend(0.70, 0.78, 0.94, 0.90)
     leg.SetBorderSize(0)
@@ -363,8 +368,9 @@ def plot_profile(series, ref, outfile, title, ytitle, yrange_):
     c.Close()
 
 
-def plot_map(values, ref, outfile, title, ztitle, zrange_, palette=ROOT.kLightTemperature):
+def plot_map(values, ref, outfile, title, ztitle, zrange_, palette=ROOT.kLightTemperature, texts=None):
     """Per-cell map on bin-index axes (handles irregular binning). values: (nx, ny).
+    texts: optional (nx, ny) array of strings drawn in the cells instead of the values.
     1D variables are drawn with plot_profile instead."""
     if ref.ndim == 1:
         plot_profile({'': (values, ROOT.kBlack, 20)}, ref, outfile, title, ztitle, zrange_)
@@ -408,13 +414,273 @@ def plot_map(values, ref, outfile, title, ztitle, zrange_, palette=ROOT.kLightTe
     for i in range(nx):
         for j in range(ny):
             v = values[i, j]
-            t.DrawLatex(i + 0.5, j + 0.5, '{:.2f}'.format(v) if np.isfinite(v) else 'n/a')
+            if texts is not None:
+                t.DrawLatex(i + 0.5, j + 0.5, texts[i, j] or 'n/a')
+            else:
+                t.DrawLatex(i + 0.5, j + 0.5, '{:.2f}'.format(v) if np.isfinite(v) else 'n/a')
     _label(title, x=0.13, y=0.95)
     c.SaveAs(outfile)
     c.Close()
 
 
 # ---------------------------------------------------------------- driver
+
+# ---------------------------------------------------------------- M4: fit health
+
+# N_eff regimes of the fitted mass histogram (the legacy model-choice thresholds)
+REGIMES = [('neff<=1000', 0, 1000), ('1000<neff<=20000', 1000, 20000), ('neff>20000', 20000, np.inf)]
+DATASETS = [('data', 1), ('sim', 0)]
+
+
+def collect_fitinfo(res, periods):
+    """Main-variable fit records of every single period, per strategy (None if absent)."""
+    out = {}
+    for s in STRATS:
+        recs, missing = [], 0
+        for p in periods:
+            r = res(s, p)
+            if r is None:
+                continue
+            if r.fitinfo is None:
+                missing += 1
+                continue
+            for rec in r.fitinfo:
+                if rec.get('kind') == 'main':
+                    rec = dict(rec)
+                    rec['period'] = p
+                    recs.append(rec)
+        out[s] = recs if recs else None
+    return out
+
+
+def fit_arrays(recs):
+    """Columns of a list of fit records as numpy arrays (missing values: NaN / -1)."""
+    def col(key, default=np.nan):
+        return np.array([r.get(key, default) if r.get(key, default) is not None else default for r in recs],
+                        dtype=float)
+    a = {k: col(k) for k in ('neff', 'npeak', 'npeak_error', 'sig_prob', 'sig_chi2', 'sig_ndf',
+                             'sig_sigma1', 'sig_sigma2', 'sig_mean')}
+    for k in ('isdata', 'sig_migrad', 'sig_hesse', 'sig_covstatus', 'sig_bkgdeg', 'sig_sigma_atlimit',
+              'sig_mean_atlimit', 'sig_amp_zero', 'full_integral_fallback', 'signal_error_fallback',
+              'ix_lo', 'iy'):
+        a[k] = col(k, -1)
+    a['fit'] = np.array([r.get('method') == 'fit' for r in recs])
+    a['cutcount'] = np.array([r.get('method') == 'cutcount' for r in recs])
+    a['double'] = np.array([r.get('sig_model') == 'double' for r in recs])
+    a['selfallback'] = np.array([r.get('selection') == 'fallback' for r in recs])
+    a['period'] = np.array([r.get('period', '') for r in recs])
+    with np.errstate(all='ignore'):
+        a['chi2ndf'] = a['sig_chi2'] / a['sig_ndf']
+    return a
+
+
+def health_rows(arrs, label):
+    """Fit-health table rows (per strategy, data/sim and N_eff regime)."""
+    rows = []
+    for s in STRATS:
+        a = arrs.get(s)
+        if a is None:
+            continue
+        for dname, dval in DATASETS:
+            for rname, lo, hi in [('all', -np.inf, np.inf)] + REGIMES:
+                m = (a['isdata'] == dval) & (a['neff'] > lo) & (a['neff'] <= hi)
+                n = int(m.sum())
+                if n == 0:
+                    continue
+                f = m & a['fit']
+                nf = max(int(f.sum()), 1)
+                p = a['sig_prob'][f]
+                p = p[np.isfinite(p)]
+
+                def pct(mask, base=f, nbase=nf):
+                    return 100. * np.sum(mask & base) / nbase
+                rows.append({
+                    'set': label, 'strategy': s, 'dataset': dname, 'regime': rname, 'nfits': n,
+                    'pct_cutcount': 100. * np.sum(m & a['cutcount']) / n,
+                    'pct_migrad_ok': pct(a['sig_migrad'] == 0),
+                    'pct_hesse_ok': pct(a['sig_hesse'] == 0),
+                    'pct_cov_accurate': pct(a['sig_covstatus'] == 3),
+                    'pct_cov_forced': pct(a['sig_covstatus'] == 2),
+                    'pct_double': pct(a['double']),
+                    'pct_pol2': pct(a['sig_bkgdeg'] == 2),
+                    'pct_sigma_atlimit': pct(a['sig_sigma_atlimit'] == 1),
+                    'pct_mean_atlimit': pct(a['sig_mean_atlimit'] == 1),
+                    'pct_amp_zero': pct(a['sig_amp_zero'] == 1),
+                    'pct_fullint_fallback': pct(a['full_integral_fallback'] == 1),
+                    'pct_sigerr_fallback': pct(a['signal_error_fallback'] == 1),
+                    'pct_selection_fallback': pct(a['selfallback']),
+                    'med_prob': float(np.median(p)) if p.size else np.nan,
+                    'pct_prob_lt_0p01': 100. * np.mean(p < 0.01) if p.size else np.nan,
+                })
+    return rows
+
+
+def plot_fractions(series, ytitle, outfile, title, nbins=12):
+    """Fraction of fits with a property in log bins of N_eff ({label: (neff, flag, color, style)})."""
+    c = _canvas('c')
+    c.SetLogx()
+    alln = np.concatenate([v[0] for v in series.values()] + [np.array([])])
+    alln = alln[alln > 0]
+    if alln.size == 0:
+        c.Close()
+        return
+    edges = np.logspace(np.log10(alln.min()), np.log10(alln.max() * 1.0001), nbins + 1)
+    frame = c.DrawFrame(edges[0] / 1.5, 0, edges[-1] * 1.5, 1.25)
+    frame.GetXaxis().SetTitle('N_{eff} of the fitted mass histogram')
+    frame.GetYaxis().SetTitle(ytitle)
+    leg = ROOT.TLegend(0.15, 0.77, 0.70, 0.90)
+    leg.SetNColumns(2)
+    leg.SetBorderSize(0)
+    leg.SetFillStyle(0)
+    leg.SetTextSize(0.03)
+    for thr in (1000, 20000):
+        if edges[0] < thr < edges[-1]:
+            ln = ROOT.TLine(thr, 0, thr, 1.0)
+            ln.SetLineStyle(3)
+            ln.SetLineColor(ROOT.kGray + 1)
+            ln.Draw()
+            _keep.append(ln)
+    for lab, (neff, flag, col, style) in series.items():
+        idx = np.digitize(neff, edges) - 1
+        xs, ys = [], []
+        for b in range(nbins):
+            m = idx == b
+            if m.sum() >= 3:
+                xs.append(np.sqrt(edges[b] * edges[b + 1]))
+                ys.append(float(np.mean(flag[m])))
+        if not xs:
+            continue
+        g = ROOT.TGraph(len(xs), np.array(xs, dtype='d'), np.array(ys, dtype='d'))
+        g.SetLineColor(col)
+        g.SetMarkerColor(col)
+        g.SetLineStyle(style)
+        g.SetLineWidth(2)
+        g.SetMarkerStyle(20 if style == 1 else 24)
+        g.Draw('LP same')
+        leg.AddEntry(g, lab, 'lp')
+        _keep.append(g)
+    leg.Draw()
+    _label(title)
+    c.SaveAs(outfile)
+    c.Close()
+
+
+def fitcode(rec):
+    """Short code of one fit for the maps: S/D (single/double Gaussian) + background degree,
+    then flags: * covariance not accurate, L mean or sigma at a limit, Z an amplitude at 0,
+    F fallback (full integral, signal-error or adaptive selection fallback); C = cut-and-count."""
+    if rec.get('method') == 'cutcount':
+        return 'C'
+    code = ('D' if rec.get('sig_model') == 'double' else 'S') + str(rec.get('sig_bkgdeg', '?'))
+    if rec.get('sig_covstatus') != 3:
+        code += '*'
+    if rec.get('sig_mean_atlimit') == 1 or rec.get('sig_sigma_atlimit') == 1:
+        code += 'L'
+    if rec.get('sig_amp_zero') == 1:
+        code += 'Z'
+    if (rec.get('full_integral_fallback') == 1 or rec.get('signal_error_fallback') == 1
+            or rec.get('selection') == 'fallback'):
+        code += 'F'
+    return code
+
+
+def fit_map(ref, recs, isdata):
+    """(log10 p-value, code) arrays per cell of one period, from its fit records."""
+    nx = len(ref.xedges) - 1
+    ny = len(ref.yedges) - 1 if ref.ndim == 2 else 1
+    vals = np.full((nx, ny), np.nan)
+    texts = np.full((nx, ny), '', dtype=object)
+    for rec in recs:
+        if rec.get('isdata') != isdata or rec.get('ix_lo') != rec.get('ix_hi'):
+            continue
+        i, j = rec['ix_lo'], rec['iy']
+        if i >= nx or j >= ny:
+            continue
+        p = rec.get('sig_prob')
+        if rec.get('method') == 'fit' and p is not None and np.isfinite(p):
+            vals[i, j] = np.log10(max(p, 1e-10))
+        texts[i, j] = fitcode(rec)
+    return vals, texts
+
+
+def concat_arrays(alist):
+    """Concatenate fit_arrays outputs (list of {strategy: arrays})."""
+    out = {}
+    for s in STRATS:
+        parts = [a[s] for a in alist if a is not None and a.get(s) is not None]
+        if parts:
+            out[s] = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+    return out
+
+
+def m4_pooled_plots(A, outdir, prefix, tag):
+    """M4 plots pooled over cells (and periods, variables): A = {strategy: fit_arrays}."""
+    for dname, dval in DATASETS:
+        for rname, lo, hi in [('all', -np.inf, np.inf)] + REGIMES:
+            arrays = {}
+            for s in STRATS:
+                a = A[s]
+                m = (a['isdata'] == dval) & a['fit'] & (a['neff'] > lo) & (a['neff'] <= hi) & np.isfinite(a['sig_prob'])
+                arrays[s] = (a['sig_prob'][m], COLORS[s], 1)
+            if all(v[0].size == 0 for v in arrays.values()):
+                continue
+            plot_hists(arrays, '#chi^{2} p-value of the signal+background fit',
+                       os.path.join(outdir, prefix + 'm4_prob_{}_{}.png'.format(dname, regime_tag(rname))),
+                       'M4 fit p-values, {} {}: {}'.format(dname, rname, tag), xrange_=(0, 1), nbins=20,
+                       stats=lambda v: 'p<0.01: {:.0f}%'.format(100. * np.mean(v < 0.01)) if len(v) else 'n/a')
+        plot_scatter({s: (A[s]['neff'][(A[s]['isdata'] == dval) & A[s]['fit']],
+                          A[s]['chi2ndf'][(A[s]['isdata'] == dval) & A[s]['fit']], COLORS[s], MARKERS[s]) for s in STRATS},
+                     '#chi^{2}/ndf', os.path.join(outdir, prefix + 'm4_chi2ndf_vs_neff_{}.png'.format(dname)),
+                     'M4 #chi^{{2}}/ndf, {}: {}'.format(dname, tag), yrange_=(0.1, 30), hline=1, logy=True,
+                     xtitle='N_{eff} of the fitted mass histogram')
+        plot_scatter({s: (A[s]['neff'][(A[s]['isdata'] == dval) & A[s]['fit']],
+                          1000. * A[s]['sig_sigma1'][(A[s]['isdata'] == dval) & A[s]['fit']], COLORS[s], MARKERS[s]) for s in STRATS},
+                     'fitted core #sigma (MeV)', os.path.join(outdir, prefix + 'm4_sigma_vs_neff_{}.png'.format(dname)),
+                     'M4 fitted peak width, {}: {}'.format(dname, tag), yrange_=(0, 16), hline=2.,
+                     xtitle='N_{eff} of the fitted mass histogram')
+    # model choice and health against N_eff (data and simulation together: it depends on the histogram only)
+    fitted = {s: A[s]['fit'] for s in STRATS}
+    plot_fractions({'{} double Gauss'.format(s): (A[s]['neff'][fitted[s]], A[s]['double'][fitted[s]], COLORS[s], 1) for s in STRATS}
+                   | {'{} pol2'.format(s): (A[s]['neff'][fitted[s]], (A[s]['sig_bkgdeg'] == 2)[fitted[s]], COLORS[s], 2) for s in STRATS},
+                   'fraction of fits', os.path.join(outdir, prefix + 'm4_modelchoice_vs_neff.png'), 'M4 model choice: ' + tag)
+    plot_fractions({'{} cov. accurate'.format(s): (A[s]['neff'][fitted[s]], (A[s]['sig_covstatus'] == 3)[fitted[s]], COLORS[s], 1) for s in STRATS}
+                   | {'{} p < 0.01'.format(s): (A[s]['neff'][fitted[s]], (A[s]['sig_prob'] < 0.01)[fitted[s]], COLORS[s], 2) for s in STRATS},
+                   'fraction of fits', os.path.join(outdir, prefix + 'm4_health_vs_neff.png'), 'M4 fit health: ' + tag)
+
+
+def regime_tag(rname):
+    return rname.replace('<=', 'le').replace('<', 'lt').replace('>', 'gt')
+
+
+def metric4_plots(res, fi, outdir, tag, var):
+    """M4 plots of one variable (fi = collect_fitinfo output with both strategies present)."""
+    A = {s: fit_arrays(fi[s]) for s in STRATS}
+    m4_pooled_plots(A, outdir, '', tag)
+    # per-period maps (2D) / profiles (1D) of the fit p-value, with the model and flag codes
+    for p in MAP_PERIODS:
+        ref = res('adaptive', p)
+        if ref is None:
+            continue
+        for dname, dval in DATASETS:
+            maps = {}
+            for s in STRATS:
+                r = res(s, p)
+                if r is None or r.fitinfo is None:
+                    continue
+                maps[s] = fit_map(ref, [x for x in r.fitinfo if x.get('kind') == 'main'], dval)
+            if len(maps) < 2:
+                continue
+            if ref.ndim == 1:
+                plot_profile({s: (maps[s][0][:, 0], COLORS[s], MARKERS[s]) for s in STRATS}, ref,
+                             os.path.join(outdir, 'maps', 'm4_logprob_{}_{}.png'.format(dname, p)),
+                             'M4 log_{{10}} p-value, {} {}: {}'.format(dname, p, var), 'log_{10} p-value', (-10.5, 0.5))
+                continue
+            for s in STRATS:
+                plot_map(maps[s][0], ref, os.path.join(outdir, 'maps', 'm4_fitmap_{}_{}_{}.png'.format(dname, p, s)),
+                         'M4 fits {} {} {}: {}'.format(s, dname, p, var), 'log_{10} p-value', (-4, 0),
+                         palette=ROOT.kBird, texts=maps[s][1])
+    return A
+
 
 def fmt(x, f='{:.2f}'):
     return f.format(x) if isinstance(x, (int, float)) and np.isfinite(x) else '–'
@@ -510,6 +776,12 @@ def analyse_var(args, subdir, var, outdir):
                          'M3 X_{{A}}/X_{{L}} - 1 {}, {}: {}'.format(q, p, var),
                          'X_{adaptive} / X_{legacy} - 1', (-0.2, 0.2))
 
+    # M4: fit health from the per-fit records (outputs made with fit records only)
+    fi = collect_fitinfo(res, single)
+    A = None
+    if all(fi[s] is not None for s in STRATS):
+        A = metric4_plots(res, fi, outdir, tag, var)
+
     def med(a):
         return float(np.median(a)) if a.size else np.nan
 
@@ -531,7 +803,19 @@ def analyse_var(args, subdir, var, outdir):
         summary[s + '_rmspullo'] = rms(m1[s]['pullo'])
         summary[s + '_n3pullc'] = int(np.sum(np.abs(m1[s]['pullc']) > 3))
         summary[s + '_nbad'] = nbad[s]
-    return summary, rows, m1, m23
+        # M4 per variable: data fits, all N_eff
+        if A is not None:
+            a = A[s]
+            f = (a['isdata'] == 1) & a['fit']
+            p = a['sig_prob'][f]
+            p = p[np.isfinite(p)]
+            summary[s + '_m4_nfits'] = int(f.sum())
+            summary[s + '_m4_medprob'] = med(p)
+            summary[s + '_m4_pct_p001'] = 100. * np.mean(p < 0.01) if p.size else np.nan
+            summary[s + '_m4_pct_covok'] = 100. * np.mean(a['sig_covstatus'][f] == 3) if f.any() else np.nan
+            summary[s + '_m4_pct_limit'] = (100. * np.mean((a['sig_sigma_atlimit'][f] == 1) | (a['sig_mean_atlimit'][f] == 1))
+                                            if f.any() else np.nan)
+    return summary, rows, m1, m23, A
 
 
 # Reading guide written into summary.md ({groups} and {maps} are filled in, {{ }} are literal braces)
@@ -611,6 +895,48 @@ with `normrangeperbin`) moves every cell of the histogram (or row) coherently, w
 uncertainty is not part of σ. The SF shifts in units of σ are therefore inflated, most of all for
 `normrangeperbin`. Use **rel** for the SF.
 
+### M4: fit health
+
+M1–M3 compare the *results*; M4 looks *inside* every mass fit, to show why the results differ and
+which cells of a result rest on a poor fit. Since 2026-12-09, `mcvsdata_fill.py` stores one record
+per mass fit in `histograms.root` (json TNamed `fitinfo`, see `_fit_record` in
+`fitting/count_peak.py`); the counts are unchanged by it. M4 is only shown for outputs that have
+these records, for both strategies. Only the fits of the main variable are used (not the extra fit
+of the normalization region), for every single period.
+
+Per fit, for the signal+background fit that gives the count:
+- **model**: single or double Gaussian, and the background degree (pol1/pol2). Legacy chooses it
+  from N_eff (pol1 up to 1000, pol2 above; single Gaussian up to 20000, double above), adaptive from
+  the F-test among the converged candidates.
+- **convergence**: MIGRAD and HESSE status, and the covariance-matrix status (3 = accurate,
+  2 = forced positive-definite: the matrix was not positive-definite and was modified, so the
+  quoted errors of that fit are unreliable).
+- **χ² p-value**: the probability of a χ² at least as large if the model described the peak. For
+  fits that describe the data, the p-values are uniform between 0 and 1. A pile-up near 0 means
+  that the model does not describe the mass distribution (typically a single Gaussian on a peak
+  with tails), and then its count is biased.
+- **parameters at a limit**: Gaussian mean at the edge of its allowed range (0.45–0.53 GeV for
+  K0S) or a width at its lower (half a bin, 2 MeV for K0S) or upper (30 MeV) limit. A fit with a
+  parameter at a limit has not found a free minimum: typically a narrow peak put on one upward
+  fluctuation, or a wide Gaussian absorbing background. An amplitude at 0 ("ampl. 0") means one
+  Gaussian component vanished.
+- **fallbacks**: cut-and-count (N_eff ≤ 50, both strategies), full-integral count (the fitted
+  background is unphysical, < −5 somewhere in the window), signal-error fallback (the covariance
+  matrix gives no valid error on the signal integral), and for adaptive the selection fallback
+  (no candidate converged with an accurate covariance).
+
+Results are split in the three N_eff regimes of legacy (≤ 1000, 1000–20000, > 20000), where its
+model is fixed: that is where the strategies are expected to differ.
+
+Caveats:
+- A good fit is not an unbiased count (M1 and toys measure the bias); M4 explains and flags.
+- Simulation histograms are weighted (pileup), so their χ² is only approximately χ²-distributed;
+  rely on the data.
+- Adaptive picks the best of up to four models, so its p-values are slightly optimistic compared
+  to a fixed model.
+- At very high statistics no simple model is exact, so p-values near 0 for both strategies there
+  are a limitation of the peak model, not of the strategy.
+
 ## Output layout
 
 ```
@@ -625,7 +951,14 @@ overview_<subdir>_m1_pull_common.png    M1 pull_c, all variables of <subdir> poo
     m2_errorratio_vs_yield.png
     m3_shift_{{data,sim,sf}}_vs_yield.png
     m3_shift_hist.png
+    m4_prob_<data|sim>_<regime>.png     M4 (only with fit records)
+    m4_chi2ndf_vs_neff_<data|sim>.png
+    m4_sigma_vs_neff_<data|sim>.png
+    m4_modelchoice_vs_neff.png
+    m4_health_vs_neff.png
     maps/                               per-period maps (2D variables) or profiles (1D variables)
+overview_<subdir>_m4_*.png              the M4 plots, all variables of <subdir> pooled
+m4_fithealth.csv                        the M4 fit-health table
 ```
 
 The data fits do not depend on the normalization mode, so M1 and the data parts of M2/M3 are
@@ -687,6 +1020,50 @@ and adaptive. Read them with the M1 maps of the same period:
   corrects it;
 - a cell that moves in M3 while both strategies pass M1 is a difference that M1 cannot decide.
 
+### M4 plots
+
+The overview versions (`overview_<subdir>_m4_*.png`) pool all variables of a subdir (each data set
+once); the per-variable versions pool the periods of that variable.
+
+**m4_prob_<data|sim>_<regime>.png** (start with `overview_<subdir>_m4_prob_data_all.png`). Histogram
+of the χ² p-values of the fits, legacy (red) and adaptive (blue), for all fits or one N_eff regime
+(`neffle1000`, `1000ltneffle20000`, `neffgt20000`). The legend gives the share with p < 0.01.
+Ideal: flat. A spike in the first bin means that the model does not describe the peak. Compare the
+regimes: legacy is expected to fail most where it is stuck with a single Gaussian at high
+statistics (1000–20000) and in the lowest bin of the > 20000 regime.
+
+**m4_chi2ndf_vs_neff_<data|sim>.png**. χ²/ndf (y, log, 0.1–30) per fit against the N_eff of the fitted
+histogram (x, log). Ideal: scattered around 1 (gray line) at all N_eff. A rise with N_eff shows where
+a model stops being good enough: with more statistics, a small mismatch of the peak shape gives a
+large χ².
+
+**m4_sigma_vs_neff_<data|sim>.png**. Fitted core width σ (MeV, the narrower Gaussian for a double
+Gaussian) against N_eff. Gray line: the lower limit for the K0S binning (2 MeV). Points on the line
+are fits pinned at the limit. The real K0S resolution changes smoothly (with Δ2D and pT), so outliers
+are suspicious fits.
+
+**m4_modelchoice_vs_neff.png**. Fraction of fits using a double Gaussian (solid) and a pol2
+background (dashed) in log bins of N_eff, for legacy (red) and adaptive (blue); data and simulation
+together. Gray dotted lines: the legacy thresholds 1000 and 20000. Legacy is a step function by
+construction; adaptive shows how much complexity the data actually need at a given N_eff.
+
+**m4_health_vs_neff.png**. Fraction of fits with an accurate covariance matrix (solid) and with
+p < 0.01 (dashed) in log bins of N_eff. Ideal: solid at 1, dashed near 0.01.
+
+**maps/m4_fitmap_<data|sim>_<period>_<strategy>.png** (2D variables). One cell per fit: colour =
+log10 of the χ² p-value (−4 to 0; dark = bad fit, saturates at −4), text = fit code:
+- `S`/`D` single/double Gaussian, followed by the background degree (`S1` = single Gaussian + pol1);
+- `*` covariance not accurate (forced positive-definite or worse);
+- `L` mean or width at a limit; `Z` a Gaussian amplitude at 0;
+- `F` a fallback (full-integral count, signal-error fallback or adaptive selection fallback);
+- `C` cut-and-count (no fit; no colour).
+Compare legacy and adaptive maps of the same period, and with the M1 and M3 maps: a cell where
+legacy shows `*`, `L` or a dark colour while adaptive does not is where adaptive's result is the
+more trustworthy one.
+
+**maps/m4_logprob_<data|sim>_<period>.png** (1D variables). log10 of the p-value per bin against the
+variable, both strategies.
+
 ## Table columns
 
 | column | meaning |
@@ -701,6 +1078,11 @@ and adaptive. Read them with the M1 maps of the same period:
 | med\\|ΔSF\\| | median \\|SF_A/SF_L − 1\\| |
 | bad L/A | cells (all single periods) whose data, simulation or data/sim value is zero, negative or non-finite. This includes genuinely empty bins as well as failed fits, so compare the two columns rather than reading the absolute number. |
 | eras (per-period table) | number of eras summed |
+
+M4 tables: `fits` = number of fits (cells × periods; for the health table including cut-and-count),
+`cut&count %` of all fits; every other percentage is of the fitted cells. `cov. accurate/forced` =
+covariance status 3 / 2; `full-int. fb`, `σ-err. fb`, `sel. fb` = the fallbacks listed under M4;
+`median p`, `p<0.01 %` = χ² p-values; `at limit` (per-variable table) = mean or width at a limit.
 """
 
 
@@ -724,6 +1106,71 @@ def overview_text(summaries, pooled_stats):
         out.append('- Variables where adaptive is *worse* in RMS pull_c or in the 90th percentile of '
                    '|frac| (check these before generalizing): '
                    + ', '.join('`{}`'.format(w) for w in worse) + '.')
+    return '\n'.join(out) + '\n'
+
+
+def m4_overview_text(health):
+    """Headline numbers of M4 (data fits, all N_eff, per subdir) for the top of summary.md."""
+    if not health:
+        return ('- **M4 (fit health)**: not available, the outputs contain no fit records (`fitinfo`). '
+                'They are written by `mcvsdata_fill.py` since 2026-12-09; rerun the fills of both strategies.\n')
+    out = []
+    for subdir in sorted({r['set'] for r in health}):
+        sel = {r['strategy']: r for r in health if r['set'] == subdir and r['dataset'] == 'data' and r['regime'] == 'all'}
+        if not all(s in sel for s in STRATS):
+            continue
+        L, A = sel['legacy'], sel['adaptive']
+        out.append('- **M4 {}**, data fits: χ² p < 0.01 in {:.0f}% (legacy) vs {:.0f}% (adaptive), accurate '
+                   'covariance in {:.0f}% vs {:.0f}%, mean or σ at a limit in {:.0f}%/{:.0f}% vs {:.0f}%/{:.0f}% '
+                   '(see [M4 fit health](#m4-fit-health-tables) for the split per N_eff regime).'.format(
+                       subdir, L['pct_prob_lt_0p01'], A['pct_prob_lt_0p01'], L['pct_cov_accurate'], A['pct_cov_accurate'],
+                       L['pct_mean_atlimit'], L['pct_sigma_atlimit'], A['pct_mean_atlimit'], A['pct_sigma_atlimit']))
+    return '\n'.join(out) + '\n'
+
+
+def m4_tables(health, summaries):
+    """M4 tables for summary.md: fit health per subdir/strategy/dataset/regime, and per variable."""
+    if not health:
+        return ''
+    cols = [('nfits', 'fits', '{:d}'), ('pct_cutcount', 'cut&count %', '{:.1f}'),
+            ('pct_migrad_ok', 'MIGRAD ok %', '{:.1f}'), ('pct_hesse_ok', 'HESSE ok %', '{:.1f}'),
+            ('pct_cov_accurate', 'cov. accurate %', '{:.1f}'), ('pct_cov_forced', 'cov. forced %', '{:.1f}'),
+            ('pct_double', 'double G %', '{:.1f}'), ('pct_pol2', 'pol2 %', '{:.1f}'),
+            ('pct_mean_atlimit', 'mean at limit %', '{:.1f}'), ('pct_sigma_atlimit', 'σ at limit %', '{:.1f}'),
+            ('pct_amp_zero', 'ampl. 0 %', '{:.1f}'), ('pct_fullint_fallback', 'full-int. fb %', '{:.1f}'),
+            ('pct_sigerr_fallback', 'σ-err. fb %', '{:.1f}'), ('pct_selection_fallback', 'sel. fb %', '{:.1f}'),
+            ('med_prob', 'median p', '{:.3f}'), ('pct_prob_lt_0p01', 'p<0.01 %', '{:.1f}')]
+    out = ['\n## M4 fit health tables\n',
+           'All main-variable fits of all single periods, pooled over the variables of each subdir (each data set '
+           'once). Percentages of the fitted cells (not counting cut-and-count) unless stated otherwise; see '
+           '[M4 plots](#m4-plots) for the definitions. Also in `m4_fithealth.csv`.\n']
+    for subdir in sorted({r['set'] for r in health}):
+        out.append('\n### {}\n'.format(subdir))
+        out.append('| strategy | dataset | N_eff | ' + ' | '.join(c[1] for c in cols) + ' |')
+        out.append('|' + '---|' * (len(cols) + 3))
+        for r in health:
+            if r['set'] != subdir:
+                continue
+            vals = [fmt(r[k], f) if k != 'nfits' else str(r[k]) for k, _, f in cols]
+            out.append('| {} | {} | {} | {} |'.format(r['strategy'], r['dataset'], r['regime'], ' | '.join(vals)))
+    out.append('\n### M4 per variable (data fits)\n')
+    out.append('| variable | fits L | fits A | median p L | median p A | p<0.01 % L | p<0.01 % A '
+               '| cov. accurate % L | cov. accurate % A | at limit % L | at limit % A |')
+    out.append('|' + '---|' * 11)
+    seen = set()
+    for s in summaries:
+        if 'legacy_m4_nfits' not in s:
+            continue
+        key = '{}/{}'.format(s['subdir'], re.sub(r'_norm[a-z]+_', '_norm*_', s['var']))
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append('| `{}` | {} | {} | {} | {} | {} | {} | {} | {} | {} | {} |'.format(
+            key, s['legacy_m4_nfits'], s['adaptive_m4_nfits'],
+            fmt(s['legacy_m4_medprob'], '{:.3f}'), fmt(s['adaptive_m4_medprob'], '{:.3f}'),
+            fmt(s['legacy_m4_pct_p001'], '{:.1f}'), fmt(s['adaptive_m4_pct_p001'], '{:.1f}'),
+            fmt(s['legacy_m4_pct_covok'], '{:.1f}'), fmt(s['adaptive_m4_pct_covok'], '{:.1f}'),
+            fmt(s['legacy_m4_pct_limit'], '{:.1f}'), fmt(s['adaptive_m4_pct_limit'], '{:.1f}')))
     return '\n'.join(out) + '\n'
 
 
@@ -753,24 +1200,28 @@ def main():
         seen_data = set()
         pooled[subdir] = {s: {'pullc': [], 'frac': []} for s in STRATS}
         pooled[subdir]['sfshift'] = []
+        pooled[subdir]['m4'] = []
         for var in allvars:
             print('{}/{}'.format(subdir, var))
-            summary, r, m1, m23 = analyse_var(args, subdir, var, os.path.join(args.outdir, subdir, var))
+            summary, r, m1, m23, A = analyse_var(args, subdir, var, os.path.join(args.outdir, subdir, var))
             summaries.append(summary)
             rows += r
-            # the data fits do not depend on the normalization mode: pool each data set once
+            # the fits do not depend on the normalization mode: pool each data set once
             datakey = var.split('_norm')[0] + '_' + var.split('_')[-1]
             if datakey not in seen_data:
                 seen_data.add(datakey)
                 for s in STRATS:
                     pooled[subdir][s]['pullc'].append(m1[s]['pullc'])
                     pooled[subdir][s]['frac'].append(m1[s]['frac'])
+                if A is not None:
+                    pooled[subdir]['m4'].append(A)
             if m23['sf']['shift'].size:
                 pooled[subdir]['sfshift'].append(m23['sf']['shift'])
 
     os.makedirs(args.outdir, exist_ok=True)
     # overview plots per subdir
     pooled_stats = {}
+    health = []
     for subdir, d in pooled.items():
         cat = {s: np.concatenate(d[s]['pullc']) if d[s]['pullc'] else np.array([]) for s in STRATS}
         catf = {s: np.concatenate(d[s]['frac']) if d[s]['frac'] else np.array([]) for s in STRATS}
@@ -790,6 +1241,22 @@ def main():
                        os.path.join(args.outdir, 'overview_{}_m1_frac.png'.format(subdir)),
                        'M1 era additivity, all {} sideband variables'.format(subdir),
                        xrange_=(-0.3, 0.3), nbins=60, stats=stat_frac)
+        # M4 pooled over all variables (each data set once)
+        if d['m4']:
+            A = concat_arrays(d['m4'])
+            if all(s in A for s in STRATS):
+                m4_pooled_plots(A, args.outdir, 'overview_{}_'.format(subdir),
+                                'all {} sideband variables'.format(subdir))
+                health += health_rows(A, subdir)
+
+    # M4 fit-health table
+    if health:
+        hkeys = list(health[0].keys())
+        with open(os.path.join(args.outdir, 'm4_fithealth.csv'), 'w') as f:
+            w = csv.DictWriter(f, fieldnames=hkeys)
+            w.writeheader()
+            for r in health:
+                w.writerow(r)
 
     # tables
     keys = ['subdir', 'var', 'parent', 'ncells',
@@ -797,6 +1264,7 @@ def main():
             'legacy_rmspullo', 'adaptive_rmspullo', 'legacy_n3pullc', 'adaptive_n3pullc',
             'legacy_nbad', 'adaptive_nbad', 'm2_med_errratio_data', 'm2_med_errratio_sim',
             'm3_rms_shift_data', 'm3_rms_shift_sim', 'm3_rms_shift_sf', 'm3_med_absrel_sf', 'neras']
+    keys += ['{}_m4_{}'.format(s, k) for k in ('nfits', 'medprob', 'pct_p001', 'pct_covok', 'pct_limit') for s in STRATS]
     with open(os.path.join(args.outdir, 'summary.csv'), 'w') as f:
         w = csv.DictWriter(f, fieldnames=keys, extrasaction='ignore')
         w.writeheader()
@@ -807,8 +1275,10 @@ def main():
         f.write('# Legacy vs adaptive fit strategy\n\n')
         f.write('legacy: `{}`  \nadaptive: `{}`\n\n'.format(args.legacy, args.adaptive))
         f.write(overview_text(summaries, pooled_stats))
+        f.write(m4_overview_text(health))
         f.write(GUIDE.format(groups='\n'.join('  - `{}` = {}'.format(k, ' + '.join(v)) for k, v in ERA_GROUPS.items()),
                              maps=', '.join(MAP_PERIODS)))
+        f.write(m4_tables(health, summaries))
         f.write('\n## Results per variable\n\nColumns: see [Table columns](#table-columns). L = legacy, A = adaptive.\n\n')
         f.write('| variable | cells | med\\|frac\\| L | med\\|frac\\| A | p90\\|frac\\| L | p90\\|frac\\| A | RMS pull_c L | RMS pull_c A '
                 '| n>3 L | n>3 A | σA/σL data | σA/σL sim | M3 shift data | M3 shift SF | med\\|ΔSF\\| | bad L | bad A |\n')
