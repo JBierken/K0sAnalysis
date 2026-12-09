@@ -359,6 +359,10 @@ if __name__=='__main__':
     #     note:   - the counts are normalized to the provided xsection and lumi
     #               (if isdata is False, else each value simply gets weight 1)
     # ------------------------------------------------------------------------
+    # diagnostics of every mass fit (one dict per fit, see fitting/count_peak.py::_fit_record),
+    # written to histograms.root as the json TNamed 'fitinfo'; they do not affect the histograms
+    FITRECORDS = []
+
     def load_events(inputfile,
                     treename,
                     variable        = None,
@@ -574,6 +578,15 @@ if __name__=='__main__':
                 else:           histname    = '{}_bin{}-{}'.format(label, ilo, ihi)
                 if dim==2: histname     += '_ybin{}'.format(j)
 
+                # fit diagnostics of this fit (written as the 'fitinfo' TNamed, see FITRECORDS)
+                fitrecord       = {
+                    'sample':   str(label).split('_normrange')[0],
+                    'kind':     'norm' if '_normrange' in str(label) else 'main',
+                    'isdata':   int(bool(isdata)),
+                    'ix_lo':    int(ilo), 'ix_hi': int(ihi), 'iy': int(j),
+                    'xlow':     float(low), 'xhigh': float(high),
+                    'ylow':     float(ylow), 'yhigh': float(yhigh),
+                }
                 results[k]      = count_peak_unbinned(
                     thissidebandvalues,
                     thisweights,
@@ -584,8 +597,10 @@ if __name__=='__main__':
                     extrainfo       = extrainfo,
                     histname        = histname,
                     plotdir         = args.sideplotdir,
-                    fit_strategy    = args.fitstrategy
+                    fit_strategy    = args.fitstrategy,
+                    fitrecord       = fitrecord
                 )
+                FITRECORDS.append(fitrecord)
 
             if cells is None:
                 results         = results.reshape((nxbins, nybins, 4))
@@ -1127,6 +1142,9 @@ if __name__=='__main__':
         hist = make_hist(ddict['label'], ddict['counts'], ddict['errors'])
         hist.Write(hist.GetName())
     write_meta()
+    # fit diagnostics (only with a sideband variable; python json, so NaN is written as NaN)
+    if len(FITRECORDS) > 0:
+        ROOT.TNamed('fitinfo', json.dumps(FITRECORDS)).Write()
     f.Close()
 
     if sidevariable is not None and (len((simin+datain)[-1]['counts'].shape)==2 or mergecells is not None):
