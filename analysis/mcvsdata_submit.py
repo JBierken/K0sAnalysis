@@ -297,6 +297,8 @@ if __name__=='__main__':
                         if jobproxy is not None: cmds.append('export X509_USER_PROXY={}'.format(jobproxy))
                         histfile                                    = os.path.join(thisvardir, 'histograms.root')
                         outputfile                                  = os.path.join(thisvardir, '{}.png'.format(varname))
+                        # (--outrootfile only switches this on; its value is not used)
+                        outroot                                     = None
                         if args.outrootfile is not None: outroot    = os.path.join(thisvardir, '{}.root'.format(varname))
             
                         # 'timeout' so that a hung fill job fails instead of running forever (see open_input
@@ -358,7 +360,7 @@ if __name__=='__main__':
                             if '2022' in era['label']:            cmd += ' --do20172018pixel'
                         extrainfos2 = extrainfos
                         if exe=='mcvsdataplotter2d.py':
-                            cmd += ' --outrootfile {}'.format(outroot)  
+                            if outroot is not None: cmd += ' --outrootfile {}'.format(outroot)
                             eratxt = era['label']
                             if eratxt=='run2': 
                                 eratxt = 'Run-II'
@@ -410,9 +412,9 @@ if __name__=='__main__':
                                 if '2016' in era['label']:            cmd += ' --do2016pixel'
                                 if '2017' in era['label']:            cmd += ' --do20172018pixel'
                                 if '2018' in era['label']:            cmd += ' --do20172018pixel'
-                            outroot = outroot.split(".")
-                            outroot = outroot[0] + "_confidence.root"
-                            cmd += ' --outrootfile {}'.format(outroot)  
+                            if outroot is not None:
+                                outroot = outroot.split(".")[0] + "_confidence.root"
+                                cmd += ' --outrootfile {}'.format(outroot)
                             eratxt = era['label']
                             if eratxt=='run2': 
                                 eratxt = 'Run-II'
@@ -458,9 +460,9 @@ if __name__=='__main__':
                                 if '2016' in era['label']:            cmd += ' --do2016pixel'
                                 if '2017' in era['label']:            cmd += ' --do20172018pixel'
                                 if '2018' in era['label']:            cmd += ' --do20172018pixel'
-                            outroot = outroot.split(".")
-                            outroot = outroot[0] + "_data_vs_data.root"
-                            cmd += ' --outrootfile {}'.format(outroot)  
+                            if outroot is not None:
+                                outroot = outroot.split(".")[0] + "_data_vs_data.root"
+                                cmd += ' --outrootfile {}'.format(outroot)
                             eratxt = era['label']
                             if eratxt=='run2': 
                                 eratxt = 'Run-II'
