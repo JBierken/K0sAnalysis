@@ -211,7 +211,7 @@ def _gauss_integral(mu, amplitude, sigma, xlow, xhigh):
     return amplitude * sigma * np.sqrt(np.pi / 2.) * (math.erf((xhigh - mu) / s2) - math.erf((xlow - mu) / s2))
 
 
-def _signal_integral(params, model, xlow, xhigh):
+def _signal_integral(params, model, xlow, xhigh, binwidth=1.):
     # params follow the ordering of tools/fittools.py:
     #   single: [mu, A, sigma, a0, ...], double: [mu, A1, sigma1, A2, sigma2, a0, ...],
     #   doubletied: [mu, A1, sigma1, rA, rs, a0, ...]
@@ -224,6 +224,15 @@ def _signal_integral(params, model, xlow, xhigh):
         # [mu, A1, sigma1, rA, rs]: second component A1*rA, sigma1*rs (rA, rs fixed in the fit)
         return (_gauss_integral(params[0], params[1], params[2], xlow, xhigh)
                 + _gauss_integral(params[0], params[1]*params[3], params[2]*params[4], xlow, xhigh))
+    if model == 'fixedshape':
+        # [N, mu, sigma1, f, sigma2] (see fittools.poly_plus_fixedshape): integral of N*binwidth*pdf,
+        # returned per unit binwidth (_peak_count_from_fit divides by the bin width)
+        n, mu, s1, f, s2 = params[:5]
+        frac = 0.
+        for w, s in ((1.-f, s1), (f, s2)):
+            if w == 0 or s == 0: continue
+            frac += w*_gauss_integral(mu, 1./(abs(s)*np.sqrt(2.*np.pi)), s, xlow, xhigh)
+        return n*frac*binwidth
     raise ValueError('Unknown signal model {}'.format(model))
 
 
@@ -282,7 +291,8 @@ def _chi2_hessian_covariance(hist, fitfunc, fitres, fitrange):
     return cov
 
 
-def _signal_integral_and_error(fitres, model, fitrange, hist=None, fitfunc=None, info=None):
+def _signal_integral_and_error(fitres, model, fitrange, hist=None, fitfunc=None, info=None, binwidth=1.):
+    # binwidth: only used by the 'fixedshape' model, whose signal is N*binwidth*pdf
     # integral of the signal component only, with its uncertainty propagated
     # from the full fit covariance matrix (so correlations between signal and
     # background parameters are taken into account): err^2 = g^T C g,
@@ -299,21 +309,24 @@ def _signal_integral_and_error(fitres, model, fitrange, hist=None, fitfunc=None,
     if info is not None: info['cov_source'] = 'hessian' if cov is not None else 'minuit'
     if cov is None:
         cov = np.array([[float(fitres.CovMatrix(i, j)) for j in range(nsig)] for i in range(nsig)])
-    integral = _signal_integral(params, model, fitrange[0], fitrange[1])
+    integral = _signal_integral(params, model, fitrange[0], fitrange[1], binwidth)
     grad = np.zeros(nsig)
     for i in range(nsig):
         step = 1e-6 * abs(params[i]) if params[i] != 0 else 1e-9
         up, down = params.copy(), params.copy()
         up[i] += step
         down[i] -= step
-        grad[i] = (_signal_integral(up, model, fitrange[0], fitrange[1])
-                   - _signal_integral(down, model, fitrange[0], fitrange[1])) / (2. * step)
+        grad[i] = (_signal_integral(up, model, fitrange[0], fitrange[1], binwidth)
+                   - _signal_integral(down, model, fitrange[0], fitrange[1], binwidth)) / (2. * step)
     var = float(grad.dot(cov).dot(grad))
     error = np.sqrt(var) if (np.isfinite(var) and var >= 0) else np.nan
     return integral, error
 
 
-def _peak_count_from_fit(globfit, globres, backfit, model, fitrange, binwidth, info=None, hist=None):
+def _peak_count_from_fit(globfit, globres, backfit, model, fitrange, binwidth, info=None, hist=None,
+                         allow_full_integral=True):
+    # allow_full_integral: count the full fit integral if the background component is unphysical
+    # (not for the fixed-shape fit, whose signal yield is well defined whatever the background)
     # number of instances in the peak (and its uncertainty) from a signal+background fit
     # info: optional dict, filled with the fallback flags (see fit records below)
     params = globres.GetParams()
@@ -323,15 +336,17 @@ def _peak_count_from_fit(globfit, globres, backfit, model, fitrange, binwidth, i
         info['full_integral_fallback'] = 0
         info['signal_error_fallback'] = 0
     # background component unphysical: count the full fit integral (with its own error)
-    if backfit.GetMinimum(fitrange[0], fitrange[1]) < -5:
+    if allow_full_integral and backfit.GetMinimum(fitrange[0], fitrange[1]) < -5:
         npeak = globfit.Integral(fitrange[0], fitrange[1]) / binwidth
         if info is not None:
             info['full_integral_fallback'] = 1
         return npeak, total_error
-    integral, error = _signal_integral_and_error(globres, model, fitrange, hist=hist, fitfunc=globfit, info=info)
+    integral, error = _signal_integral_and_error(globres, model, fitrange, hist=hist, fitfunc=globfit, info=info,
+                                                 binwidth=binwidth)
     if info is not None:
         # Minuit-covariance error, for comparison (diagnostics only)
-        info['npeak_error_minuit'] = float(_signal_integral_and_error(globres, model, fitrange)[1] / binwidth)
+        info['npeak_error_minuit'] = float(_signal_integral_and_error(globres, model, fitrange,
+                                                                      binwidth=binwidth)[1] / binwidth)
     if not np.isfinite(error):
         print('WARNING in count_peak: signal integral error not computable'
               + ' (invalid covariance matrix?), using the error on the full fit integral instead')
@@ -378,6 +393,9 @@ def _fit_record(prefix, fitfunc, fitres, hist=None, fitrange=None, model=None):
             sigmas.append(abs(float(fitfunc.GetParameter(4))))
         if model == 'doubletied':
             sigmas.append(abs(float(fitfunc.GetParameter(2)*fitfunc.GetParameter(4))))
+        if model == 'fixedshape':
+            mean = float(fitfunc.GetParameter(1))
+            sigmas = [abs(float(fitfunc.GetParameter(2))), abs(float(fitfunc.GetParameter(4)))]
         sigmas.sort()
         meanlim = ft.peak_mean_limits(fitrange)
         siglim = ft.peak_sigma_limits(hist)
@@ -386,6 +404,8 @@ def _fit_record(prefix, fitfunc, fitres, hist=None, fitrange=None, model=None):
             amps.append(float(fitfunc.GetParameter(3)))
         if model == 'doubletied':
             amps.append(float(fitfunc.GetParameter(1)*fitfunc.GetParameter(3)))
+        if model == 'fixedshape':
+            amps = [float(fitfunc.GetParameter(0))]
         ampfloor = 1e-3 * max(float(hist.GetMaximum()), 1e-12)
         rec.update({
             prefix + 'amp_zero': int(any(a <= ampfloor for a in amps)),
@@ -431,6 +451,15 @@ def _make_signal_fit(hist, fitrange, fitcenter, model, background_params, backgr
         else:
             guess += [background_params['a0'], background_params['a1'], background_params['a2']]
         return ft.poly_plus_doublegauss_tied_fit(hist, fitrange, guess, funcname=funcname, xcenter=xcenter, xscale=xscale)
+
+    if model == 'fixedshape':
+        # ratios = template dict {'mean', 'sigma1', 'frac', 'sigma2'} (see fit_peak_template)
+        guess = [max(hist.Integral()/10., 1.), ratios['mean'], ratios['sigma1'], ratios['frac'], ratios['sigma2']]
+        if background_degree == 1:
+            guess += [background_params['a0'], background_params['a1']]
+        else:
+            guess += [background_params['a0'], background_params['a1'], background_params['a2']]
+        return ft.poly_plus_fixedshape_fit(hist, fitrange, guess, funcname=funcname, xcenter=xcenter, xscale=xscale)
 
     raise ValueError('Unknown signal model {}'.format(model))
 
@@ -686,6 +715,57 @@ def count_peak(hist, label, extrainfo, gargs, mode='subtract'):
 
 
 # -------------------------------------------------------------------------------------
+# Peak template for the fixed-shape fit (--fixedshape in mcvsdata_fill.py, since 2026-12-11):
+#   fits a double Gaussian (common mean) + pol2 to a well-populated mass histogram and returns the
+#   shape {'mean', 'sigma1', 'frac', 'sigma2'} (frac = fraction of the candidates in the second
+#   component). The double Gaussian is used if it converged with an accurate covariance matrix and
+#   sigma2/sigma1 <= ADAPTIVE_SIGMA_RATIO_MAX; otherwise a single Gaussian + pol2 (frac = 0).
+#   Returns None if neither fit converged.
+# -------------------------------------------------------------------------------------
+FIXEDSHAPE_BKGDEG = 2   # background of the fixed-shape fit (fixed in advance, not chosen per cell)
+
+def fit_peak_template(values, weights, variable, name='peaktemplate'):
+    counts  = np.histogram(values, variable['bins'], weights=weights)[0]
+    errors  = np.sqrt(np.histogram(values, variable['bins'], weights=np.power(weights,2))[0])
+    hist    = ROOT.TH1F(name, name, len(variable['bins'])-1, array('f', variable['bins']))
+    hist.SetDirectory(0)
+    for i, (c, e) in enumerate(zip(counts, errors)):
+        hist.SetBinContent(i+1, c)
+        hist.SetBinError(i+1, e)
+    nbins       = hist.GetNbinsX()
+    xlow, xhigh = hist.GetBinLowEdge(1), hist.GetBinLowEdge(nbins)+hist.GetBinWidth(nbins)
+    fitrange    = (xlow, xhigh)
+    fitcenter   = (xlow + xhigh)/2.
+    xscale      = (xhigh - xlow)/2.
+    # sideband fit (pol2) as seed for the background
+    histclone   = hist.Clone(name+'_sb')
+    histclone.SetDirectory(0)
+    for i in range(histclone.FindBin(fitcenter-(xhigh-xlow)/4.), histclone.FindBin(fitcenter+(xhigh-xlow)/4.)):
+        histclone.SetBinContent(i, 0)
+        histclone.SetBinError(i, 0)
+    _, bparams, _, _ = ft.poly_fit(histclone, fitrange, [0., 0., 0.], "MSE0", funcname=name+'_bkg',
+                                   return_fitresult=True, xcenter=fitcenter, xscale=xscale)
+    seed        = _background_params_for_degree(bparams, 2)
+    out         = None
+    for model in ('double', 'single'):
+        fitfunc, paramdict, fitobj, fitres = _make_signal_fit(hist, fitrange, fitcenter, model, seed, 2,
+                                                              name+'_'+model, xcenter=fitcenter, xscale=xscale)
+        cand = _make_candidate(model, 2, fitfunc, paramdict, fitobj, fitres)
+        p    = [float(fitfunc.GetParameter(i)) for i in range(5 if model == 'double' else 3)]
+        if model == 'double':
+            if not (cand['usable'] and p[1] > 0 and p[3] > 0): continue
+            i1, i2 = p[1]*abs(p[2]), p[3]*abs(p[4])
+            out = {'model': 'double', 'mean': p[0], 'sigma1': abs(p[2]), 'frac': i2/(i1+i2), 'sigma2': abs(p[4])}
+        else:
+            if not (cand['converged'] and p[1] > 0): continue
+            out = {'model': 'single', 'mean': p[0], 'sigma1': abs(p[2]), 'frac': 0., 'sigma2': abs(p[2])}
+        out.update({'chi2': cand['chi2'], 'ndf': cand['ndf'], 'neff': float(hist.GetEffectiveEntries())})
+        break
+    print('Peak template ({}): {}'.format(name, out))
+    return out
+
+
+# -------------------------------------------------------------------------------------
 # Adaptive (threshold-free) version of count_peak:
 #   - background-only fit: pol1 and pol2 on the sidebands
 #   - signal+background fit: {single, double} Gaussian x {pol1, pol2}
@@ -788,12 +868,31 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
     if need_signal_fit:
         best_signal = _select_model(signal_candidates, tag='signal fit')
 
+        # fixed peak shape (--fixedshape in mcvsdata_fill.py): only the yield and a pol2 background float,
+        # the shape comes from a template fit of the same sample (fit_peak_template); replaces the
+        # model selection and any forced model (forcemodel is ignored)
+        fixedshape = gargs.get('fixedshape')
+        if fixedshape is not None:
+            fbkg = FIXEDSHAPE_BKGDEG
+            fitfunc, fitparamdict, fitobj, fitres = _make_signal_fit(
+                hist, fitrange, fitcenter, 'fixedshape', _background_params_for_degree(best_backfit_params, fbkg),
+                fbkg, 'adaptive_fixedshape_pol{}'.format(fbkg), xcenter=fitcenter, xscale=bkgxscale, ratios=fixedshape)
+            fixedcand = _make_candidate('fixedshape', fbkg, fitfunc, fitparamdict, fitobj, fitres)
+            print('Adaptive signal fit with fixed peak shape {}: status {}, N = {:.4g}'.format(
+                fixedshape, fixedcand['status'], fitparamdict['N']))
+            if record is not None:
+                record.update({'free_model': best_signal['model'], 'free_bkgdeg': best_signal['background_degree'],
+                               'fixedshape_converged': int(bool(fixedcand['converged'])),
+                               'template': {k: v for k, v in fixedshape.items()}})
+            fixedcand['selection'] = 'fixedshape'
+            best_signal = fixedcand
+
         # forced model (--fitmodelsync in mcvsdata_fill.py): use the model of a reference fit of
         # another sample (same cell) instead of the own selection. A reference double Gaussian is
         # imposed with its shape: second component A1*rA, sigma1*rs with rA, rs fixed ('doubletied').
         # The forced fit is used if MIGRAD converged; otherwise the own selection is kept.
         forcemodel = gargs.get('forcemodel')
-        if forcemodel is not None:
+        if forcemodel is not None and fixedshape is None:
             forced = None
             fdeg = forcemodel['bkgdeg']
             if forcemodel['model'] == 'single':
@@ -904,7 +1003,8 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
     if mode == 'subtract' or mode == 'hybrid':
         if hist.GetEffectiveEntries() > 50 and best_signal is not None:
             npeak, npeak_error = _peak_count_from_fit(globfit, globres, backfit2, signal_model,
-                                                      fitrange, sidexbinwidth, info=record, hist=hist)
+                                                      fitrange, sidexbinwidth, info=record, hist=hist,
+                                                      allow_full_integral=(signal_model != 'fixedshape'))
             confidence = float(abs(globfit2.GetParameter(2)))
             conf_error = float(abs(globfit2.GetParError(2)))
             if record is not None:
@@ -1010,7 +1110,9 @@ def count_peak_compare(hist, label, extrainfo, gargs, mode='subtract'):
 def count_peak_unbinned(values, weights, variable, mode='subtract',
                         label=None, lumi=None, extrainfo=None,
                         histname='sideband', plotdir=None,
-                        fit_strategy='legacy', fitrecord=None, forcemodel=None):
+                        fit_strategy='legacy', fitrecord=None, forcemodel=None, fixedshape=None):
+    # fixedshape: optional template dict {'mean', 'sigma1', 'frac', 'sigma2'} (see fit_peak_template):
+    #             fit only the yield and a pol2 background with this peak shape (adaptive strategy only)
     # fitrecord: optional dict, filled with fit diagnostics (see _fit_record); counts are unaffected
     # forcemodel: optional dict {'model': 'single'|'double', 'bkgdeg': 1|2, 'ratios': (rA, rs, sigma1)}
     #             to impose the model of a reference fit (adaptive strategy only, see count_peak_adaptive)
@@ -1049,6 +1151,9 @@ def count_peak_unbinned(values, weights, variable, mode='subtract',
     fitinfo['fitstrategy']  = fit_strategy
     fitinfo['fitrecord']    = fitrecord
     fitinfo['forcemodel']   = forcemodel
+    fitinfo['fixedshape']   = fixedshape
+    if fixedshape is not None and fit_strategy != 'adaptive':
+        raise Exception('ERROR: fixedshape is only implemented for the adaptive fit strategy.')
     if forcemodel is not None and fit_strategy != 'adaptive':
         raise Exception('ERROR: forcemodel is only implemented for the adaptive fit strategy.')
 

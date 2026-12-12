@@ -16,7 +16,7 @@ import ROOT
 from array import array
 # import framework modules
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__),'..')))
-from fitting.count_peak import count_peak_unbinned
+from fitting.count_peak import count_peak_unbinned, fit_peak_template, FIXEDSHAPE_BKGDEG
 from reweighting.pileup.pileupreweighter import PileupReweighter
 
 
@@ -226,7 +226,18 @@ if __name__=='__main__':
     # with its shape (A2/A1 and sigma2/sigma1 fixed), see count_peak_adaptive (forcemodel)
     parser.add_argument(        '--fitmodelsync',                                       default='off',
                                 choices=['off', 'data', 'neff'])
+    # fixed peak shape in weak cells (adaptive strategy, sideband mode, 2D with --binmerge auto):
+    #   off:  every cell is fitted as usual (default)
+    #   weak: cells that still fail the merge criterion after merging (--mergemaxrelerr, --mergeminneff)
+    #         are fitted with a fixed peak shape (only the yield and a pol2 background float), for data
+    #         and simulation alike, each with a template from its own sample: the other (good) cells of
+    #         the same row combined (see fit_peak_template in fitting/count_peak.py); --fitmodelsync does
+    #         not apply to these cells
+    parser.add_argument(        '--fixedshape',                                         default='off',
+                                choices=['off', 'weak'])
     args = parser.parse_args()
+    if args.fixedshape!='off' and args.fitstrategy!='adaptive':
+        raise Exception('ERROR: --fixedshape {} requires --fitstrategy adaptive.'.format(args.fixedshape))
     if args.fitmodelsync!='off' and args.fitstrategy!='adaptive':
         raise Exception('ERROR: --fitmodelsync {} requires --fitstrategy adaptive.'.format(args.fitmodelsync))
 
@@ -382,6 +393,8 @@ if __name__=='__main__':
     # diagnostics of every mass fit (one dict per fit, see fitting/count_peak.py::_fit_record),
     # written to histograms.root as the json TNamed 'fitinfo'; they do not affect the histograms
     FITRECORDS = []
+    # cells fitted with a fixed peak shape (--fixedshape weak; filled after the merge decision)
+    WEAKCELLS = []
 
     # --fitmodelsync: per cell, the data and simulation fits of the same sample pair (labels
     # '<era> data' and '<era> sim', same cell) are matched here. Data cells are always fitted first
@@ -629,6 +642,33 @@ if __name__=='__main__':
             results             = np.zeros((len(fitcells), 4))
             i_of_k              = [ilo for (j, ilo, ihi) in fitcells]
 
+            # peak templates for the weak cells (--fixedshape weak), per row j: the other (good) cells of
+            # row j combined; if row j has none, all good cells of all rows. Only within the fitted cells.
+            templates           = {}
+            weakhere            = [c for c in fitcells if c in WEAKCELLS] if cells is not None else []
+            def cellmask(cs):
+                m = np.zeros(len(varvalues), dtype=bool)
+                for (jj, a, b) in cs:
+                    m |= ((varvalues > variable['bins'][a]) & (varvalues < variable['bins'][b+1])
+                          & (yvarvalues > yvariable['bins'][jj]) & (yvarvalues < yvariable['bins'][jj+1]))
+                return m
+            for j in sorted(set(c[0] for c in weakhere)):
+                good    = [c for c in fitcells if c[0]==j and c not in WEAKCELLS]
+                source  = 'row'
+                if len(good)==0:
+                    good    = [c for c in fitcells if c not in WEAKCELLS]
+                    source  = 'allrows'
+                tpl     = None
+                if len(good)>0:
+                    m       = cellmask(good)
+                    tpl     = fit_peak_template(sidebandvalues[m], weights[m], sidevariable,
+                                                name='{}_template_ybin{}'.format(label, j).replace(' ','_'))
+                if tpl is not None:
+                    tpl['source'] = source
+                    tpl['cells']  = [list(c) for c in good]
+                else:
+                    print('WARNING: --fixedshape: no peak template for {} row {}; its weak cells are fitted freely.'.format(label, j))
+                templates[j] = tpl
 
             # loop over cells
             for k, (j, ilo, ihi) in enumerate(fitcells):
@@ -673,6 +713,19 @@ if __name__=='__main__':
                     plotdir         = args.sideplotdir,
                     fit_strategy    = args.fitstrategy,
                 )
+                # --fixedshape weak: fixed peak shape from the template of this row (no fitmodelsync)
+                if (j, ilo, ihi) in weakhere and templates.get(j) is not None:
+                    tpl         = templates[j]
+                    shape       = {key: tpl[key] for key in ('mean', 'sigma1', 'frac', 'sigma2')}
+                    fitkwargs['extrainfo'] = extrainfo + '<<Fixed peak shape ({})'.format(
+                                             'this row' if tpl['source']=='row' else 'all rows')
+                    results[k]  = count_peak_unbinned(thissidebandvalues, thisweights, sidevariable,
+                                                      fitrecord=fitrecord, fixedshape=shape, **fitkwargs)
+                    fitrecord.update({'fixedshape_cell': 1, 'template_source': tpl['source'],
+                                      'template_model': tpl['model'], 'template_neff': tpl['neff'],
+                                      'template_cells': tpl['cells']})
+                    FITRECORDS.append(fitrecord)
+                    continue
                 if args.fitmodelsync=='off':
                     results[k]  = count_peak_unbinned(thissidebandvalues, thisweights, sidevariable,
                                                       fitrecord=fitrecord, **fitkwargs)
@@ -800,6 +853,9 @@ if __name__=='__main__':
     if args.binmerge=='auto' and yvariable is None:
         print('WARNING: --binmerge auto only applies to two-dimensional histograms; ignoring it.')
     domerge     = (args.binmerge=='auto' and yvariable is not None)
+    if args.fixedshape!='off' and not (domerge and sidevariable is not None):
+        print('WARNING: --fixedshape {} only applies to two-dimensional histograms with --binmerge auto'
+              ' and a sideband variable; ignoring it.'.format(args.fixedshape))
 
     def load_sample(sdict, isdata):
         if isdata:
@@ -851,6 +907,16 @@ if __name__=='__main__':
                                     variable['bins'], yvariable['bins'],
                                     args.mergemaxrelerr, args.mergeminneff, hardedges=hardedges)
         cellrows    = np.array([j for (j, ilo, ihi) in mergecells])
+        # cells that fail the merge criterion even after merging (--fixedshape weak)
+        if args.fixedshape=='weak' and sidevariable is not None:
+            for (j, ilo, ihi) in mergecells:
+                rd, rs  = merge_relerr(sumstot[True], j, ilo, ihi), merge_relerr(sumstot[False], j, ilo, ihi)
+                nd      = merge_neff(sumstot[True], j, ilo, ihi)
+                if not (rd <= args.mergemaxrelerr and rs <= args.mergemaxrelerr and nd >= args.mergeminneff):
+                    WEAKCELLS.append((j, ilo, ihi))
+            print('--fixedshape weak: {} of {} cells get a fixed peak shape: {}'.format(len(WEAKCELLS), len(mergecells),
+                  ', '.join('row {} [{:g}, {:g}]'.format(j, variable['bins'][ilo], variable['bins'][ihi+1])
+                            for (j, ilo, ihi) in WEAKCELLS)))
 
     def fill_sample(sdict, isdata):
         label   = sdict['label'].strip(' .')
@@ -1268,6 +1334,10 @@ if __name__=='__main__':
         fitstrategy_st    = ROOT.TNamed('fitstrategy', str(args.fitstrategy))
         fitstrategy_st.Write()
         ROOT.TNamed('fitmodelsync', str(args.fitmodelsync)).Write()
+        ROOT.TNamed('fixedshape', json.dumps({'mode': args.fixedshape if len(WEAKCELLS)>0 or args.fixedshape=='off'
+                                                       else args.fixedshape+' (no weak cells)',
+                                              'bkgdeg': FIXEDSHAPE_BKGDEG,
+                                              'weakcells': [list(c) for c in WEAKCELLS]})).Write()
         if len(DATAREFFILES)>0: ROOT.TNamed('refera', str(simin[0]['era'])).Write()
         # write bin merging (the fine grid and the merged cells per row, for the plotter)
         binmerge_st       = ROOT.TNamed('binmerge', 'auto' if mergecells is not None else 'off')
@@ -1288,6 +1358,10 @@ if __name__=='__main__':
     write_meta()
     # fit diagnostics (only with a sideband variable; python json, so NaN is written as NaN)
     if len(FITRECORDS) > 0:
+        # significance of the peak count (count / error), e.g. to flag cells whose simulation yield is
+        # compatible with zero (data/sim ratio without a finite 95% CL interval if sig_z < 1.96)
+        for r in FITRECORDS:
+            if 'npeak' in r and r.get('npeak_error', 0) > 0: r['sig_z'] = r['npeak']/r['npeak_error']
         ROOT.TNamed('fitinfo', json.dumps(FITRECORDS)).Write()
     f.Close()
 

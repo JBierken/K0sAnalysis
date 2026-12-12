@@ -65,6 +65,9 @@ if __name__=='__main__':
     parser.add_argument(      '--mergeminneff',   default=200,      type=float)
     # same fit model for data and simulation per cell (adaptive only), see mcvsdata_fill.py
     parser.add_argument(      '--fitmodelsync',   default='off',    choices=['off', 'data', 'neff'])
+    # fixed peak shape in cells that fail the merge criterion (adaptive, sideband, 2D with --binmerge auto),
+    # see --fixedshape in mcvsdata_fill.py
+    parser.add_argument(      '--fixedshape',     default='off',    choices=['off', 'weak'])
     # era-vs-era comparison (run 3): use the data of this era, scaled to the luminosity, instead of simulation
     parser.add_argument(      '--refera',         default=None)
     args = parser.parse_args()
@@ -72,6 +75,8 @@ if __name__=='__main__':
         raise Exception('ERROR: --refera requires -v run3 and --fitmodelsync off.')
     if args.fitmodelsync!='off' and args.fitstrategy!='adaptive':
         raise Exception('ERROR: --fitmodelsync requires --fitstrategy adaptive.')
+    if args.fixedshape!='off' and (args.fitstrategy!='adaptive' or args.binmerge=='off'):
+        raise Exception('ERROR: --fixedshape requires --fitstrategy adaptive and --binmerge auto.')
 
     # manage input arguments to get files
     includelist           = args.eras
@@ -347,6 +352,8 @@ if __name__=='__main__':
                             cmd += ' --binmerge {}'.format(args.binmerge)
                             cmd += ' --mergemaxrelerr {}'.format(args.mergemaxrelerr)
                             cmd += ' --mergeminneff {}'.format(args.mergeminneff)
+                            if bkgmode['type']=='sideband' and args.fixedshape!='off':
+                                cmd += ' --fixedshape {}'.format(args.fixedshape)
                         cmd += ' || { echo "###error###: mcvsdata_fill.py failed or timed out ($?)" >&2; exit 1; }'
                         cmds.append(cmd)
             

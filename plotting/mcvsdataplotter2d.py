@@ -325,7 +325,11 @@ def plotmcvsdata2d_merged( mchistlist, datahistlist, outfile, mergeinfo,
                     writebincontents=True,
                     binmode='default',
                     outrootfile=None,
-                    extrainfos=None, infoleft=None, infotop=None ):
+                    extrainfos=None, infoleft=None, infotop=None,
+                    unmeasurable=None ):
+    # unmeasurable: optional dict {(j, ilo, ihi): label}, cells drawn grey with the label instead of
+    #               their ratio (see get_unmeasurable)
+    if unmeasurable is None: unmeasurable = {}
     # -------------------------------------------------------------------------------------
     # Create canvas and set parameters (same as plotmcvsdata2d)
     # -------------------------------------------------------------------------------------
@@ -458,6 +462,13 @@ def plotmcvsdata2d_merged( mchistlist, datahistlist, outfile, mergeinfo,
     zax.SetLabelSize(labelsize)
     frame.Draw('AXIS')
     polyratio.Draw('COLZ SAME')
+    greyboxes = []
+    for (j, ilo, ihi) in unmeasurable:
+        box = ROOT.TBox(dxbins[ilo], dybins[j], dxbins[ihi+1], dybins[j+1])
+        box.SetFillColor(ROOT.kGray)
+        box.SetFillStyle(1001)
+        box.Draw()
+        greyboxes.append(box)
 
     # -------------------------------------------------------------------------------------
     # Cell outlines (thick for merged cells) and ticks at the swallowed fine bin edges
@@ -495,6 +506,9 @@ def plotmcvsdata2d_merged( mchistlist, datahistlist, outfile, mergeinfo,
         for k, (j, ilo, ihi) in enumerate(cells):
             xcenter = (dxbins[ilo]+dxbins[ihi+1])/2.
             ycenter = (dybins[j]+dybins[j+1])/2.
+            if (j, ilo, ihi) in unmeasurable:
+                tvals.DrawLatex(xcenter, ycenter, unmeasurable[(j, ilo, ihi)])
+                continue
             valstr  = '{0:.2f}'.format(vals[k])
             erstr   = '{0:.2f}'.format(ers[k])
             tvals.DrawLatex(xcenter,ycenter,'#splitline{'+valstr+'}{'+r'#pm'+erstr+'}')
@@ -518,6 +532,47 @@ def plotmcvsdata2d_merged( mchistlist, datahistlist, outfile, mergeinfo,
 
     c1.Update()
     c1.SaveAs(outfile)
+
+
+# -----------------------------------------------------------------------------------------
+# Cells without a measurable data/simulation ratio (histograms made with --fixedshape in
+# mcvsdata_fill.py, since 2026-12-11):
+#   a cell is not measurable if its total simulated K0S yield (sum over the simulation samples of the
+#   peak counts in the fit records, errors added in quadrature) is less than UNMEASURABLE_Z = 1.96
+#   standard deviations above zero: the ratio then has no finite 95% CL interval (Fieller's theorem).
+#   With normalization 'rangeperbin', a row whose normalization range holds such a cell has no defined
+#   scale factor, so all its cells are flagged.
+#   Returns {(j, ilo, ihi): label}; empty if the file has no fixedshape or fitinfo record.
+# -----------------------------------------------------------------------------------------
+UNMEASURABLE_Z = 1.96
+
+def get_unmeasurable(histfile, mergeinfo, normalization=None, normrange=None):
+    f = ROOT.TFile.Open(histfile)
+    fs, fi = f.Get('fixedshape'), f.Get('fitinfo')
+    if not fs or not fi or json.loads(fs.GetTitle()).get('mode', 'off')=='off':
+        f.Close()
+        return {}
+    records = json.loads(fi.GetTitle())
+    f.Close()
+    sums = {}
+    for r in records:
+        if r.get('isdata') or r.get('kind')!='main' or 'npeak' not in r: continue
+        key = (int(r['iy']), int(r['ix_lo']), int(r['ix_hi']))
+        n, e2 = sums.get(key, (0., 0.))
+        sums[key] = (n + r['npeak'], e2 + r['npeak_error']**2)
+    out = {}
+    for key, (n, e2) in sums.items():
+        z = n/np.sqrt(e2) if e2 > 0 else 0.
+        if z < UNMEASURABLE_Z:
+            out[key] = '#splitline{not}{measurable}'
+            print('cell {}: simulated yield {:.4g} +- {:.4g} ({:.2f} sigma) -> not measurable'.format(key, n, np.sqrt(e2), z))
+    if normalization=='rangeperbin' and normrange is not None and len(out)>0:
+        xbins = np.array(mergeinfo['basexbins'], dtype=float)
+        rows  = set(j for (j, ilo, ihi) in out
+                    if xbins[ilo] >= normrange[0]-1e-9 and xbins[ihi+1] <= normrange[1]+1e-9)
+        for (j, ilo, ihi) in sums:
+            if j in rows and (j, ilo, ihi) not in out: out[(j, ilo, ihi)] = '#splitline{no row}{scale}'
+    return out
 
 
 if __name__=='__main__':
@@ -620,9 +675,13 @@ if __name__=='__main__':
 
     # merged bins: TH2Poly histograms, drawn with plotmcvsdata2d_merged
     if 'mergeinfo' in indict:
+        unmeasurable = get_unmeasurable(args.histfile, indict['mergeinfo'], normalization=indict['normalization'],
+                                        normrange=indict.get('normrange'))
         if args.doextrainfos:
             crit = indict['mergeinfo']['mergecriterion']
             extrainfos.append('Merged bins: rel. unc. #leq {:.0f}%'.format(100*crit['maxrelerr']))
+            if len(unmeasurable)>0:
+                extrainfos.append('Grey: sim. yield < {:.2f}#sigma'.format(UNMEASURABLE_Z))
         plotmcvsdata2d_merged(
             indict['mchistlist'],
             indict['datahistlist'],
@@ -638,7 +697,8 @@ if __name__=='__main__':
             extrainfos      =extrainfos,
             infoleft        =infoleft,
             infotop         =infotop,
-            p1rightmargin   =p1rightmargin
+            p1rightmargin   =p1rightmargin,
+            unmeasurable    =unmeasurable
         )
         sys.stderr.write('### done ###\n')
         sys.exit(0)

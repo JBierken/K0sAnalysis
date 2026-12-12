@@ -220,6 +220,57 @@ def poly_plus_doublegauss_tied(x, par, degree=-1, xcenter=0., xscale=1.):
     arg2 = (x[0]-par[0])/(par[2]*par[4])
     return res + par[1]*np.exp(-0.5*arg1*arg1) + par[1]*par[3]*np.exp(-0.5*arg2*arg2)
 
+### polynomial background with a peak of fixed position and shape (only its yield floats)
+# Used for cells with too few K0S to fit the peak position and width (--fixedshape in mcvsdata_fill.py,
+# since 2026-12-11): the shape (mean, sigma1, tail fraction f, sigma2) comes from a template fit of the
+# same sample elsewhere (see count_peak.fit_peak_template). With the shape fixed, the model is linear in
+# all free parameters (yield and background), so the fit has a unique minimum and cannot move the peak
+# onto a background fluctuation.
+def poly_plus_fixedshape(x, par, degree=-1, xcenter=0., xscale=1., binwidth=1.):
+    # par[0] = N, number of signal candidates (over all masses; may be negative),
+    # par[1] = mean, par[2] = sigma1, par[3] = f (fraction of the second component), par[4] = sigma2
+    #          (par[1..4] fixed in the fit),
+    # par[k>4] = coefficient of t**(k-5), with t = (x-xcenter)/xscale.
+    # The signal is N*binwidth*pdf(x), i.e. candidates per bin of width binwidth.
+    res = 0.
+    if(degree>=0):
+        t = (x[0]-xcenter)/xscale
+        res = np.sum(np.array([par[k]*np.power(t,k-5) for k in range(5, 6+degree)]))
+    pdf = 0.
+    for frac, sigma in ((1.-par[3], par[2]), (par[3], par[4])):
+        if frac == 0 or sigma == 0: continue
+        arg = (x[0]-par[1])/sigma
+        pdf += frac*np.exp(-0.5*arg*arg)/(abs(sigma)*np.sqrt(2.*np.pi))
+    return res + par[0]*binwidth*pdf
+
+def poly_plus_fixedshape_fit(hist, fitrange, initialguesses, optionstring="RMSE0", funcname="fitfunc",
+                             xcenter=0., xscale=1.):
+    # initialguesses: [N, mean, sigma1, f, sigma2, a0, a1, (a2)]; mean, sigma1, f and sigma2 are fixed.
+    # N has no limits (a cell without a peak must be able to fit zero or a negative yield).
+    # The returned paramdict has the keys of poly_plus_doublegauss_fit (amplitudes A_{1}, A_{2} of the
+    # two Gaussian components at the fitted N), so plots work unchanged.
+    degree                      = len(initialguesses)-6
+    binwidth                    = hist.GetBinWidth(1)
+    fitobj                      = partial(poly_plus_fixedshape, degree=degree, xcenter=xcenter, xscale=xscale,
+                                          binwidth=binwidth)
+    fitfunc                     = ROOT.TF1(funcname, fitobj, fitrange[0], fitrange[1], len(initialguesses))
+    for i,val in enumerate(initialguesses):
+        fitfunc.SetParameter(i,val)
+        fitfunc.SetParError(i,0)
+    for i in range(1, 5): fitfunc.FixParameter(i, initialguesses[i])
+    fitresult                   = hist.Fit(fitfunc, optionstring)
+    n, mean, s1, f, s2          = [float(fitfunc.GetParameter(i)) for i in range(5)]
+    paramdict                   = collections.OrderedDict()
+    paramdict['N']              = n
+    paramdict[r'#mu']           = mean
+    paramdict[r'A_{1}']         = n*binwidth*(1.-f)/(abs(s1)*np.sqrt(2.*np.pi))
+    paramdict[r'#sigma_{1}']    = abs(s1)
+    paramdict[r'A_{2}']         = n*binwidth*f/(abs(s2)*np.sqrt(2.*np.pi)) if s2 != 0 else 0.
+    paramdict[r'#sigma_{2}']    = abs(s2)
+    for i in range(5,len(initialguesses)):
+        paramdict['a'+str(i-5)] = float(fitfunc.GetParameter(i))
+    return (fitfunc, paramdict, fitobj, fitresult)
+
 def poly_plus_doublegauss_tied_fit(hist, fitrange, initialguesses, optionstring="RMSE0", funcname="fitfunc",
                                    xcenter=0., xscale=1.):
     # initialguesses: [mean, A1, sigma1, rA, rs, a0, a1, (a2)]; rA and rs are fixed in the fit.
