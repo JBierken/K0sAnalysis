@@ -20,9 +20,10 @@ config = ({
                                 'ybins':[0.,5.,10., 20., 50.] },
                 },
                 'normalization': {
-	          'normrange':{ 'type':'range', 'info': 'Normalized for #Delta_{2D} < 0.5 cm',
+                    'normlumi':{'type':'lumi', 'info':'Normalized to luminosity'},
+	                'normrange':{ 'type':'range', 'info': 'Normalized for #Delta_{2D} < 0.5 cm',
                                 'normvariable': '_RPV', 'normrange':[0.,0.5] },
-                  'normrangeperbin':{ 'type':'rangeperbin', 'info': 'Normalized for #Delta_{2D} < 0.5 cm per bin',
+                    'normrangeperbin':{ 'type':'rangeperbin', 'info': 'Normalized for #Delta_{2D} < 0.5 cm per bin',
                                 'normvariable': '_RPV', 'normrange':[0.,0.5] },
 	        }
   },
@@ -45,9 +46,10 @@ config = ({
                                 'ybins':[-3.,-2.,-1., 0., 1., 2., 3.] },
                 },
                 'normalization': {
-	          'normrange':{ 'type':'range', 'info': 'Normalized for #Delta_{2D} < 0.5 cm',
+                    'normlumi':{'type':'lumi', 'info':'Normalized to luminosity'},
+	                'normrange':{ 'type':'range', 'info': 'Normalized for #Delta_{2D} < 0.5 cm',
                                 'normvariable': '_RPV', 'normrange':[0.,0.5] },
-                  'normrangeperbin':{ 'type':'rangeperbin', 'info': 'Normalized for #Delta_{2D} < 0.5 cm per bin',
+                    'normrangeperbin':{ 'type':'rangeperbin', 'info': 'Normalized for #Delta_{2D} < 0.5 cm per bin',
                                 'normvariable': '_RPV', 'normrange':[0.,0.5] },
 	        }
   },
@@ -67,13 +69,14 @@ config = ({
 	                'defaultbins':{ 
                         'xbins':[0., 0.5, 1.5, 4.0, 20.],
 			                  'ybins':[-2.5,-1.6, 0., 1.6, 2.5] },
-                   'finexbins':{ 'xbins':[0.,0.5,1.,1.5,2.,5.,10., 20.],
+                    'finexbins':{ 'xbins':[0.,0.5,1.,1.5,2.,5.,10., 20.],
 			                      'ybins':[-2.5,-1.6, 0., 1.6, 2.5] },
                 },
                 'normalization': {
-	          'normrange':{ 'type':'range', 'info': 'Normalized for #Delta_{2D} < 0.5 cm',
+                    'normlumi':{'type':'lumi', 'info':'Normalized to luminosity'},
+	                'normrange':{ 'type':'range', 'info': 'Normalized for #Delta_{2D} < 0.5 cm',
                                 'normvariable': '_RPV', 'normrange':[0.,0.5] },
-                  'normrangeperbin':{ 'type':'rangeperbin', 'info': 'Normalized for #Delta_{2D} < 0.5 cm per bin',
+                    'normrangeperbin':{ 'type':'rangeperbin', 'info': 'Normalized for #Delta_{2D} < 0.5 cm per bin',
                                 'normvariable': '_RPV', 'normrange':[0.,0.5] },
 	        }
   },
@@ -84,20 +87,21 @@ config = ({
                 'treename': 'laurelin',
                 'extrainfos': ['K^{0}_{S} candidates'],
                 'bkgmodes': {
-                  'bkgsideband': {'type': 'sideband', 'info': 'Background subtracted',
+                    'bkgsideband': {'type': 'sideband', 'info': 'Background subtracted',
                                   'sidevariable': '_mass',
                                   'sidebins': np.linspace(0.44, 0.56, num=31, endpoint=True)}
                 },
                 'bins': {
-	              'defaultbins':{ 'xbins':[1., 20., 50., 100.,500.],
+	                'defaultbins':{ 'xbins':[1., 20., 50., 100.,500.],
                                 'ybins':[0.,5.,10., 20.] },
-                  'finexbins':{ 'xbins':[0., 15., 50., 100., 200., 300., 400., 500., 600., 800.,1500.],
+                    'finexbins':{ 'xbins':[0., 15., 50., 100., 200., 300., 400., 500., 600., 800.,1500.],
                                 'ybins':[0.,5.,10., 20., 50., 500.] },
                 },
                 'normalization': {
-                  'normrange':{ 'type':'range', 'info': 'Normalized for #Delta_{2D} < 0.5 cm',
+                    'normlumi':{'type':'lumi', 'info':'Normalized to luminosity'},
+                    'normrange':{ 'type':'range', 'info': 'Normalized for #Delta_{2D} < 0.5 cm',
                                 'normvariable': '_RPV', 'normrange':[0.,0.5] },
-                  'normrangeperbin':{ 'type':'rangeperbin', 'info': 'Normalized for #Delta_{2D} < 0.5 cm per bin',
+                    'normrangeperbin':{ 'type':'rangeperbin', 'info': 'Normalized for #Delta_{2D} < 0.5 cm per bin',
                                 'normvariable': '_RPV', 'normrange':[0.,0.5] },
                 }
   },
@@ -108,20 +112,21 @@ config = ({
                 'treename': 'laurelin',
                 'extrainfos': ['K^{0}_{S} candidates'],
                 'bkgmodes': {
-                  'bkgsideband': {'type': 'sideband', 'info': 'Background subtracted',
+                    'bkgsideband': {'type': 'sideband', 'info': 'Background subtracted',
                                   'sidevariable': '_mass',
                                   'sidebins': np.linspace(0.44, 0.56, num=31, endpoint=True)}
                 },
                 'bins': {
-	              'defaultbins':{ 'xbins':[1., 20., 50., 100.,500.],
+	                'defaultbins':{ 'xbins':[1., 20., 50., 100.,500.],
 			                  'ybins':[-2.5,-1.6, 0., 1.6, 2.5] },
-                  'finexbins':{ 'xbins':[0., 15., 50., 100., 200., 300., 400., 500., 600., 800.,1500.],
+                    'finexbins':{ 'xbins':[0., 15., 50., 100., 200., 300., 400., 500., 600., 800.,1500.],
 			                  'ybins':[-2.5,-1.6, 0., 1.6, 2.5] },
                 },
                 'normalization': {
-                  'normrange':{ 'type':'range', 'info': 'Normalized for #Delta_{2D} < 0.5 cm',
+                    'normlumi':{'type':'lumi', 'info':'Normalized to luminosity'},
+                    'normrange':{ 'type':'range', 'info': 'Normalized for #Delta_{2D} < 0.5 cm',
                                 'normvariable': '_RPV', 'normrange':[0.,0.5] },
-                  'normrangeperbin':{ 'type':'rangeperbin', 'info': 'Normalized for #Delta_{2D} < 0.5 cm per bin',
+                    'normrangeperbin':{ 'type':'rangeperbin', 'info': 'Normalized for #Delta_{2D} < 0.5 cm per bin',
                                 'normvariable': '_RPV', 'normrange':[0.,0.5] },
                 }
   },
@@ -137,15 +142,16 @@ config = ({
                                   'sidebins': np.linspace(0.44, 0.56, num=31, endpoint=True)}
                 },
                 'bins': {
-	              'defaultbins':{ 'xbins':[1., 20., 50., 100.,500.],
+	                'defaultbins':{ 'xbins':[1., 20., 50., 100.,500.],
                                 'ybins':[-3.,-1.5, 0., 1.5, 3.] },
-                  'finexbins':{ 'xbins':[0., 15., 50., 100., 200., 300., 400., 500., 600., 800.,1500.],
+                    'finexbins':{ 'xbins':[0., 15., 50., 100., 200., 300., 400., 500., 600., 800.,1500.],
                                 'ybins':[-3.,-2.,-1., 0., 1., 2., 3.] },
                 },
                 'normalization': {
-                  'normrange':{ 'type':'range', 'info': 'Normalized for #Delta_{2D} < 0.5 cm',
+                    'normlumi':{'type':'lumi', 'info':'Normalized to luminosity'},
+                    'normrange':{ 'type':'range', 'info': 'Normalized for #Delta_{2D} < 0.5 cm',
                                 'normvariable': '_RPV', 'normrange':[0.,0.5] },
-                  'normrangeperbin':{ 'type':'rangeperbin', 'info': 'Normalized for #Delta_{2D} < 0.5 cm per bin',
+                    'normrangeperbin':{ 'type':'rangeperbin', 'info': 'Normalized for #Delta_{2D} < 0.5 cm per bin',
                                 'normvariable': '_RPV', 'normrange':[0.,0.5] },
                 }
   }

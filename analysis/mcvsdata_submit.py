@@ -63,7 +63,15 @@ if __name__=='__main__':
     parser.add_argument(      '--binmerge',    default='off',       choices=['off', 'auto'])
     parser.add_argument(      '--mergemaxrelerr', default=0.10,     type=float)
     parser.add_argument(      '--mergeminneff',   default=200,      type=float)
+    # same fit model for data and simulation per cell (adaptive only), see mcvsdata_fill.py
+    parser.add_argument(      '--fitmodelsync',   default='off',    choices=['off', 'data', 'neff'])
+    # era-vs-era comparison (run 3): use the data of this era, scaled to the luminosity, instead of simulation
+    parser.add_argument(      '--refera',         default=None)
     args = parser.parse_args()
+    if args.refera is not None and (args.version!='run3' or args.fitmodelsync!='off'):
+        raise Exception('ERROR: --refera requires -v run3 and --fitmodelsync off.')
+    if args.fitmodelsync!='off' and args.fitstrategy!='adaptive':
+        raise Exception('ERROR: --fitmodelsync requires --fitstrategy adaptive.')
 
     # manage input arguments to get files
     includelist           = args.eras
@@ -202,6 +210,16 @@ if __name__=='__main__':
     eralist               = getfiles( args.filedir, includelist, args.version, 
                                 check_exist=True, **kwargs)
 
+    # replace simulation by the data of a reference era (see isdataref in mcvsdata_fill.py)
+    if args.refera is not None:
+        ref = getfiles( args.filedir, [args.refera], args.version, check_exist=True )[0]['datain'][0]
+        for era in eralist:
+            if any(d['file']==ref['file'] for d in era['datain']):
+                raise Exception('ERROR: era {} is the reference era.'.format(era['label']))
+            era['mcin'] = [dict(ref, label=args.refera+' ref.', isdataref=True,
+                                xsection=1./ref['luminosity'],
+                                luminosity=sum(d['luminosity'] for d in era['datain']))]
+
     # read variable configuration
     if args.config.endswith('.json'):
         with open(args.config) as f:
@@ -321,6 +339,7 @@ if __name__=='__main__':
                         if bkgmode['type'] is not None:         cmd += ' --bkgmode {}'.format(bkgmode['type'])
                         if bkgmode['type']=='sideband':
                             cmd += ' --sidevariable {}'.format(sidevarjson)
+                            if args.fitmodelsync!='off': cmd += ' --fitmodelsync {}'.format(args.fitmodelsync)
                             cmd += ' --sideplotdir {}'.format(os.path.join(thisvardir, 'sideband'))
                         # add args for secondary variable
                         if 'yvariablename' in variable.keys():  cmd += ' --yvariable {}'.format(yvarjson)
@@ -366,7 +385,8 @@ if __name__=='__main__':
                                 eratxt = 'Run-II'
                                 eratxt = eratxt.replace('PreVFP', ' (old APV)')
                                 eratxt = eratxt.replace('PostVFP', ' (new APV)')
-                            extrainfos = ['{} data / sim.'.format(eratxt)] + extrainfos
+                            denomtxt = 'sim.' if args.refera is None else '{} data'.format(args.refera)
+                            extrainfos = ['{} data / {}'.format(eratxt, denomtxt)] + extrainfos
                             doextrafinos = True
                         if doextrainfos:
                             cmd += ' --doextrainfos'

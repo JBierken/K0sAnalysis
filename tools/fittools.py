@@ -203,3 +203,47 @@ def poly_plus_doublegauss_fit(hist, fitrange, initialguesses, optionstring="RMSE
         paramdict['a'+str(i-5)] = float(fitfunc.GetParameter(i))
     
     return (fitfunc, paramdict, fitobj, fitresult)
+
+### polynomial background with a double gaussian peak of fixed shape (tied components)
+# Used to fit a sample with the peak shape of another (reference) fit: the second component has
+# amplitude A1*rA and width sigma1*rs, with rA and rs fixed (taken from the reference double Gaussian),
+# while mean, A1, sigma1 and the background float (see count_peak_adaptive, forcemodel; since 2026-12-09).
+def poly_plus_doublegauss_tied(x, par, degree=-1, xcenter=0., xscale=1.):
+    # par[0] = mean, par[1] = A1, par[2] = sigma1, par[3] = rA (fixed), par[4] = rs (fixed),
+    # par[k>4] = coefficient of t**(k-5), with t = (x-xcenter)/xscale
+    res = 0.
+    if(degree>=0):
+        t = (x[0]-xcenter)/xscale
+        res = np.sum(np.array([par[k]*np.power(t,k-5) for k in range(5, 6+degree)]))
+    if(par[2]==0 or par[4]==0): return res
+    arg1 = (x[0]-par[0])/par[2]
+    arg2 = (x[0]-par[0])/(par[2]*par[4])
+    return res + par[1]*np.exp(-0.5*arg1*arg1) + par[1]*par[3]*np.exp(-0.5*arg2*arg2)
+
+def poly_plus_doublegauss_tied_fit(hist, fitrange, initialguesses, optionstring="RMSE0", funcname="fitfunc",
+                                   xcenter=0., xscale=1.):
+    # initialguesses: [mean, A1, sigma1, rA, rs, a0, a1, (a2)]; rA and rs are fixed in the fit.
+    # The returned paramdict has the same keys as poly_plus_doublegauss_fit (A_{2} = A1*rA,
+    # sigma_{2} = sigma1*rs), so plots and peak integrals work unchanged.
+    degree                      = len(initialguesses)-6
+    fitobj                      = partial(poly_plus_doublegauss_tied, degree=degree, xcenter=xcenter, xscale=xscale)
+    fitfunc                     = ROOT.TF1(funcname, fitobj, fitrange[0], fitrange[1], len(initialguesses))
+    for i,val in enumerate(initialguesses):
+        fitfunc.SetParameter(i,val)
+        fitfunc.SetParError(i,0)
+    fitfunc.SetParLimits(0, *peak_mean_limits(fitrange))
+    fitfunc.SetParLimits(1, 0.,     initialguesses[1]*100)
+    fitfunc.SetParLimits(2, *peak_sigma_limits(hist))
+    fitfunc.FixParameter(3, initialguesses[3])
+    fitfunc.FixParameter(4, initialguesses[4])
+
+    fitresult                   = hist.Fit(fitfunc, optionstring)
+    paramdict                   = collections.OrderedDict()
+    paramdict[r'#mu']           = float(    fitfunc.GetParameter(0))
+    paramdict[r'A_{1}']         = float(    fitfunc.GetParameter(1))
+    paramdict[r'#sigma_{1}']    = float(abs(fitfunc.GetParameter(2)))
+    paramdict[r'A_{2}']         = float(    fitfunc.GetParameter(1)*fitfunc.GetParameter(3))
+    paramdict[r'#sigma_{2}']    = float(abs(fitfunc.GetParameter(2)*fitfunc.GetParameter(4)))
+    for i in range(5,len(initialguesses)):
+        paramdict['a'+str(i-5)] = float(fitfunc.GetParameter(i))
+    return (fitfunc, paramdict, fitobj, fitresult)

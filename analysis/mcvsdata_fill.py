@@ -218,7 +218,17 @@ if __name__=='__main__':
                                 choices=['off', 'auto'])
     parser.add_argument(        '--mergemaxrelerr',                 type=float,             default=0.10)
     parser.add_argument(        '--mergeminneff',                   type=float,             default=200)
+    # use the same fit model for data and simulation in each cell (adaptive strategy, sideband mode):
+    #   off:  every sample selects its own model (default)
+    #   data: simulation gets the model of the data fit
+    #   neff: the sample with the larger effective number of entries in the cell is the reference
+    # the other sample is refitted with the reference model; a reference double Gaussian is imposed
+    # with its shape (A2/A1 and sigma2/sigma1 fixed), see count_peak_adaptive (forcemodel)
+    parser.add_argument(        '--fitmodelsync',                                       default='off',
+                                choices=['off', 'data', 'neff'])
     args = parser.parse_args()
+    if args.fitmodelsync!='off' and args.fitstrategy!='adaptive':
+        raise Exception('ERROR: --fitmodelsync {} requires --fitstrategy adaptive.'.format(args.fitmodelsync))
 
     # ------------------------------------------------------------------------
     # load input configuration
@@ -250,6 +260,16 @@ if __name__=='__main__':
         msg = 'ERROR: following input files do not seem to exist:\n'
         for f in missing: msg += '  - {}\n'.format(f)
         raise Exception(msg)
+
+    # era-vs-era comparisons (mcvsdata_submit.py --refera): 'simulation' entries with isdataref are data files
+    # of a reference era. They get a constant weight xsection*lumi, with xsection = 1/(reference luminosity),
+    # i.e. they are scaled to the luminosity of the data; no generator/pileup weights, hCounter or MC split.
+    DATAREFFILES = set(s['file'] for s in simin if s.get('isdataref'))
+    if len(DATAREFFILES)>0:
+        if not all(s.get('isdataref') for s in simin):
+            raise Exception('ERROR: cannot mix simulation and reference data (isdataref) in mcin.')
+        if args.fitmodelsync!='off':
+            raise Exception('ERROR: --fitmodelsync is not supported for reference data (isdataref).')
 
     # check luminosity
     totallumi = sum([sample['luminosity'] for sample in simin])
@@ -363,6 +383,58 @@ if __name__=='__main__':
     # written to histograms.root as the json TNamed 'fitinfo'; they do not affect the histograms
     FITRECORDS = []
 
+    # --fitmodelsync: per cell, the data and simulation fits of the same sample pair (labels
+    # '<era> data' and '<era> sim', same cell) are matched here. Data cells are always fitted first
+    # (main loop, normalization fits); if the simulation turns out to be the reference ('neff'),
+    # the data cell is refitted with the simulation model and the result is applied afterwards
+    # (apply_data_refits).
+    SYNCREG = {}
+
+    def sync_key(label, j, ilo, ihi):
+        base = str(label)
+        for tag in (' data', ' sim'):
+            base = base.replace(tag, '')
+        return (base, int(j), int(ilo), int(ihi))
+
+    def neff_in_window(values, weights, sidevariable):
+        inwin = (values >= sidevariable['bins'][0]) & (values < sidevariable['bins'][-1])
+        w = weights[inwin]
+        sw2 = np.sum(np.power(w, 2))
+        return float(np.sum(w)**2/sw2) if sw2 > 0 else 0.
+
+    def forcemodel_from(rec):
+        # model of a (free) reference fit as forcemodel dict, or None if it gives no usable model
+        if rec is None or rec.get('method') != 'fit' or rec.get('full_integral_fallback'):
+            return None
+        model = rec.get('sig_model')
+        if model == 'single':
+            return {'model': 'single', 'bkgdeg': int(rec['sig_bkgdeg']), 'ratios': None}
+        if model == 'double' and rec.get('sig_ampratio') is not None:
+            return {'model': 'double', 'bkgdeg': int(rec['sig_bkgdeg']),
+                    'ratios': (rec['sig_ampratio'], rec['sig_sigmaratio'], rec['sig_sigmacore'])}
+        return None
+
+    def apply_data_refits(kind, target=None):
+        # apply pending data refits (see histogram_from_events) of the given kind:
+        #   'main': update the count arrays of the data dicts in target (list of data dicts)
+        #   'norm': return {(base, j): (old count, new count)} for the normalization fits
+        out = {}
+        for key, entry in SYNCREG.items():
+            d = entry.get('data')
+            if d is None or d.get('refit') is None or d.get('applied'): continue
+            isnorm = '_normrange' in key[0]
+            if (kind == 'norm') != isnorm: continue
+            new = d['refit']
+            if kind == 'main':
+                for datadict in target:
+                    if sync_key(datadict['label'].strip(' .'), 0, 0, 0)[0] != key[0]: continue
+                    for q, name in enumerate(['counts', 'errors', 'confidences', 'conf_errors']):
+                        datadict[name][d['pos']] = new[q]
+            else:
+                out[(key[0], key[1])] = (d['result'][0], new[0])
+            d['applied'] = True
+        return out
+
     def load_events(inputfile,
                     treename,
                     variable        = None,
@@ -383,7 +455,8 @@ if __name__=='__main__':
         with open_input(inputfile) as f:
             sumweights            = 1             # default case for data, overwritten for simulation below
             prescale              = None          # to implement later
-            if not isdata:
+            isdataref             = (not isdata) and (inputfile in DATAREFFILES)
+            if not isdata and not isdataref:
                 # hCounter holds the sum of generator weights of all generated events (before any selection);
                 # without it the simulation cannot be normalized, so fail instead of guessing
                 try:
@@ -411,7 +484,7 @@ if __name__=='__main__':
             # The hash is computed from event/run number, so it is uncorrelated with entry order and kinematics,
             # and the subsets of different years (see get_mc_split_info in mcvsdata_getfiles.py) are disjoint.
             splitmask = None
-            if (not isdata) and (splitrange is not None):
+            if (not isdata) and (not isdataref) and (splitrange is not None):
                 splitmask = get_split_mask(tree, nentries, splitrange)
                 nsel = int(np.count_nonzero(splitmask))
                 print('Applying MC split [{:.4f}, {:.4f}): selected {}/{} entries.'.format(
@@ -423,6 +496,8 @@ if __name__=='__main__':
             # get weights
             if isdata:
                 weights    = np.ones(nentries)
+            elif isdataref:
+                weights    = np.ones(nentries) * xsection * lumi
             else:
                 rawweights          = tree[weightvarname].array(library='np', entry_stop=nentries)
                 # fraction of the generated sample in this split: the hash is independent of the selection,
@@ -552,6 +627,8 @@ if __name__=='__main__':
             if cells is None:
                 fitcells        = [(j, i, i) for i in range(nxbins) for j in range(nybins)]
             results             = np.zeros((len(fitcells), 4))
+            i_of_k              = [ilo for (j, ilo, ihi) in fitcells]
+
 
             # loop over cells
             for k, (j, ilo, ihi) in enumerate(fitcells):
@@ -573,7 +650,7 @@ if __name__=='__main__':
                     extrainfo         += ' < {0:.2f}'.format(yhigh)
 
                 # fit background and count what is left in peak
-                histlabel = 'Data' if isdata else 'Simulation'
+                histlabel = 'Data' if isdata else ('Reference data' if len(DATAREFFILES)>0 else 'Simulation')
                 if ilo==ihi:    histname    = '{}_bin{}'.format(label, ilo)
                 else:           histname    = '{}_bin{}-{}'.format(label, ilo, ihi)
                 if dim==2: histname     += '_ybin{}'.format(j)
@@ -587,10 +664,7 @@ if __name__=='__main__':
                     'xlow':     float(low), 'xhigh': float(high),
                     'ylow':     float(ylow), 'yhigh': float(yhigh),
                 }
-                results[k]      = count_peak_unbinned(
-                    thissidebandvalues,
-                    thisweights,
-                    sidevariable,
+                fitkwargs       = dict(
                     mode            = 'hybrid',
                     label           = histlabel,
                     lumi            = lumi,
@@ -598,9 +672,63 @@ if __name__=='__main__':
                     histname        = histname,
                     plotdir         = args.sideplotdir,
                     fit_strategy    = args.fitstrategy,
-                    fitrecord       = fitrecord
                 )
+                if args.fitmodelsync=='off':
+                    results[k]  = count_peak_unbinned(thissidebandvalues, thisweights, sidevariable,
+                                                      fitrecord=fitrecord, **fitkwargs)
+                    FITRECORDS.append(fitrecord)
+                    continue
+
+                # --fitmodelsync: pair data and simulation fits of this cell
+                key             = sync_key(label, j, ilo, ihi)
+                entry           = SYNCREG.setdefault(key, {})
+                pos             = (k,) if cells is not None else ((i_of_k[k], j) if dim==2 else (i_of_k[k],))
+                thisneff        = neff_in_window(thissidebandvalues, thisweights, sidevariable)
+                if isdata:
+                    # data is fitted first, with a free model choice
+                    basekeys    = dict(fitrecord)
+                    results[k]  = count_peak_unbinned(thissidebandvalues, thisweights, sidevariable,
+                                                      fitrecord=fitrecord, **fitkwargs)
+                    entry['data'] = {'record': fitrecord, 'recidx': len(FITRECORDS), 'pos': pos,
+                                     'neff': thisneff, 'result': tuple(results[k]),
+                                     'values': thissidebandvalues, 'weights': thisweights,
+                                     'fitkwargs': fitkwargs, 'basekeys': basekeys}
+                    FITRECORDS.append(fitrecord)
+                    continue
+                d               = entry.get('data')
+                if d is None:
+                    print('WARNING: --fitmodelsync: no data fit found for {}; fitting freely.'.format(key))
+                    results[k]  = count_peak_unbinned(thissidebandvalues, thisweights, sidevariable,
+                                                      fitrecord=fitrecord, **fitkwargs)
+                    FITRECORDS.append(fitrecord)
+                    continue
+                simref          = (args.fitmodelsync=='neff' and thisneff > d['neff'])
+                if not simref:
+                    # simulation follows the data model
+                    force       = forcemodel_from(d['record'])
+                    results[k]  = count_peak_unbinned(thissidebandvalues, thisweights, sidevariable,
+                                                      fitrecord=fitrecord, forcemodel=force, **fitkwargs)
+                    fitrecord.update({'sync_role': 'follower' if force is not None else 'free',
+                                      'sync_ref_neff': d['neff']})
+                    d['record']['sync_role'] = 'reference'
+                    FITRECORDS.append(fitrecord)
+                    continue
+                # simulation is the reference: free fit, then refit the data cell with its model
+                results[k]      = count_peak_unbinned(thissidebandvalues, thisweights, sidevariable,
+                                                      fitrecord=fitrecord, **fitkwargs)
+                fitrecord.update({'sync_role': 'reference'})
                 FITRECORDS.append(fitrecord)
+                force           = forcemodel_from(fitrecord)
+                if force is None:
+                    d['record']['sync_role'] = 'free'
+                    continue
+                newrecord       = dict(d['basekeys'])
+                d['refit']      = tuple(count_peak_unbinned(d['values'], d['weights'], sidevariable,
+                                                            fitrecord=newrecord, forcemodel=force,
+                                                            **d['fitkwargs']))
+                newrecord.update({'sync_role': 'follower', 'sync_ref_neff': thisneff,
+                                  'npeak_free': d['result'][0]})
+                FITRECORDS[d['recidx']] = newrecord
 
             if cells is None:
                 results         = results.reshape((nxbins, nybins, 4))
@@ -766,6 +894,12 @@ if __name__=='__main__':
     for simdict in simin:
         print('Now running on simulation file {}...'.format(simdict['file']))
         fill_sample(simdict, False)
+    # data cells refitted with the simulation model (--fitmodelsync neff)
+    if args.fitmodelsync!='off':
+        apply_data_refits('main', datain)
+        nfit = sum(1 for r in FITRECORDS if r.get('sync_role') is not None)
+        print('fitmodelsync {}: {} paired fits, {} data refits'.format(args.fitmodelsync, nfit,
+              sum(1 for r in FITRECORDS if r.get('isdata') and r.get('sync_role')=='follower')))
 
     # clip histograms to minimum zero
     for datadict in datain:
@@ -912,6 +1046,10 @@ if __name__=='__main__':
                 raise Exception(msg)
 
             simsum  += counts[0]
+
+        # data normalization fits refitted with the simulation model (--fitmodelsync neff)
+        for (base, j), (old, new) in apply_data_refits('norm').items():
+            if base.endswith('_normrange'): datasum += new - old
     
         # Compare data vs. sim
         scale   = datasum / simsum
@@ -979,6 +1117,10 @@ if __name__=='__main__':
                 msg = 'ERROR: counts has unexpected shape {}, check the binning of normvariable.'.format(counts.shape)
                 raise Exception(msg)
             simsum += np.clip(counts[0], 0, None)
+
+        # data normalization fits refitted with the simulation model (--fitmodelsync neff)
+        for (base, j), (old, new) in apply_data_refits('norm').items():
+            if base.endswith('_normrangeperbin'): datasum[j] += max(new, 0) - max(old, 0)
 
         # Compare data vs. sim per y bin
         scale       = np.zeros(nybins)
@@ -1125,6 +1267,8 @@ if __name__=='__main__':
         # write fit strategy
         fitstrategy_st    = ROOT.TNamed('fitstrategy', str(args.fitstrategy))
         fitstrategy_st.Write()
+        ROOT.TNamed('fitmodelsync', str(args.fitmodelsync)).Write()
+        if len(DATAREFFILES)>0: ROOT.TNamed('refera', str(simin[0]['era'])).Write()
         # write bin merging (the fine grid and the merged cells per row, for the plotter)
         binmerge_st       = ROOT.TNamed('binmerge', 'auto' if mergecells is not None else 'off')
         binmerge_st.Write()

@@ -61,6 +61,16 @@ def Confidence(hist, confLevel = 0.95):
 # (pol2 instead of pol1 background, double instead of single Gaussian) is needed
 ADAPTIVE_FTEST_ALPHA = 0.05
 
+# largest allowed ratio of the two Gaussian widths in an adaptive double Gaussian fit
+# (wide/narrow; the order of the two components is arbitrary). A double Gaussian with a wider
+# second component is not eligible. Why: with low signal over background, the F-test can pick a
+# double Gaussian whose wide component (sigma2 ~ 20-30 MeV) absorbs part of the background,
+# e.g. 2025G data, Delta2D < 0.5 cm, pT 5-10 GeV: 3917 +- 333 K0S against 1875 +- 71 with legacy
+# (sigma2 = 23.8 MeV = 5.8 sigma1). In the 2026-12-09 fit records the ratio is 2.3-2.5 in all
+# double Gaussian fits with N_eff > 20000 (none above 4), and above 5 in < 1% of the fits with
+# N_eff > 1000 (since 2026-12-09).
+ADAPTIVE_SIGMA_RATIO_MAX = 5.
+
 # complexity rank of the signal model (None = background-only fit)
 _SIGNAL_RANK = {None: 0, 'single': 0, 'double': 1}
 
@@ -92,6 +102,13 @@ def _make_candidate(model, degree, fitfunc, paramdict, fitobj, fitres):
     status, migrad, hesse, covstatus = _fit_status(fitres)
     converged = (migrad == 0) and np.isfinite(chi2ndf)
     usable = converged and (hesse == 0) and (covstatus == 3)
+    sigma_ratio = np.nan
+    sigma_capped = False
+    if model == 'double':
+        sigmas = sorted([abs(paramdict[r'#sigma_{1}']), abs(paramdict[r'#sigma_{2}'])])
+        sigma_ratio = sigmas[1] / sigmas[0] if sigmas[0] > 0 else np.inf
+        sigma_capped = not (sigma_ratio <= ADAPTIVE_SIGMA_RATIO_MAX)
+        if sigma_capped: usable = False
     return {
         'model': model,
         'background_degree': degree,
@@ -106,6 +123,8 @@ def _make_candidate(model, degree, fitfunc, paramdict, fitobj, fitres):
         'covstatus': covstatus,
         'converged': converged,
         'usable': usable,
+        'sigma_ratio': sigma_ratio,
+        'sigma_capped': sigma_capped,
         'selection': None,
     }
 
@@ -147,9 +166,11 @@ def _select_model(candidates, alpha=ADAPTIVE_FTEST_ALPHA, tag='fit'):
     # (preferring converged fits) and print a warning.
     usable = [c for c in candidates if c['usable']]
     if len(usable) == 0:
-        pool = ([c for c in candidates if c['converged']]
-                or [c for c in candidates if np.isfinite(c['chi2_ndf'])]
-                or list(candidates))
+        # (double Gaussians above ADAPTIVE_SIGMA_RATIO_MAX only if nothing else is left)
+        candidates_nocap = [c for c in candidates if not c.get('sigma_capped')] or list(candidates)
+        pool = ([c for c in candidates_nocap if c['converged']]
+                or [c for c in candidates_nocap if np.isfinite(c['chi2_ndf'])]
+                or list(candidates_nocap))
         best = min(pool, key=lambda c: c['chi2_ndf'] if np.isfinite(c['chi2_ndf']) else np.inf)
         best['selection'] = 'fallback'
         print('WARNING in adaptive {}: no candidate converged with an accurate covariance matrix'.format(tag)
@@ -173,7 +194,8 @@ def _select_model(candidates, alpha=ADAPTIVE_FTEST_ALPHA, tag='fit'):
         steps.append('{} -> {} (p = {:.3g})'.format(_candidate_name(current), _candidate_name(best_next), best_p))
         current = best_next
     current['selection'] = 'ftest'
-    skipped = [_candidate_name(c) for c in candidates if not c['usable']]
+    skipped = [_candidate_name(c) + (' (sigma ratio {:.3g})'.format(c['sigma_ratio']) if c.get('sigma_capped') else '')
+               for c in candidates if not c['usable']]
     print('Adaptive {} selection: {}{}{}'.format(
         tag, _candidate_name(current),
         '' if len(steps) == 0 else ' via ' + ', '.join(steps),
@@ -191,24 +213,92 @@ def _gauss_integral(mu, amplitude, sigma, xlow, xhigh):
 
 def _signal_integral(params, model, xlow, xhigh):
     # params follow the ordering of tools/fittools.py:
-    #   single: [mu, A, sigma, a0, ...], double: [mu, A1, sigma1, A2, sigma2, a0, ...]
+    #   single: [mu, A, sigma, a0, ...], double: [mu, A1, sigma1, A2, sigma2, a0, ...],
+    #   doubletied: [mu, A1, sigma1, rA, rs, a0, ...]
     if model == 'single':
         return _gauss_integral(params[0], params[1], params[2], xlow, xhigh)
     if model == 'double':
         return (_gauss_integral(params[0], params[1], params[2], xlow, xhigh)
                 + _gauss_integral(params[0], params[3], params[4], xlow, xhigh))
+    if model == 'doubletied':
+        # [mu, A1, sigma1, rA, rs]: second component A1*rA, sigma1*rs (rA, rs fixed in the fit)
+        return (_gauss_integral(params[0], params[1], params[2], xlow, xhigh)
+                + _gauss_integral(params[0], params[1]*params[3], params[2]*params[4], xlow, xhigh))
     raise ValueError('Unknown signal model {}'.format(model))
 
 
-def _signal_integral_and_error(fitres, model, fitrange):
+def _chi2_hessian_covariance(hist, fitfunc, fitres, fitrange):
+    # covariance matrix of all fit parameters from a numerical Hessian of the chi2 at the fitted
+    # minimum (C = 2 H^-1), with the chi2 as TH1::Fit computes it by default: bins in the fit range
+    # with a non-zero error, function evaluated at the bin centre.
+    # Why: for parameters with limits (mean, amplitudes, widths), Minuit works with internal
+    # parameters (sin transformation) and converts the covariance with |d ext/d int|, so when the
+    # minimum lies on the other branch of the transformation all correlations of that parameter
+    # come out with the wrong sign (the diagonal is fine). That can change with tiny differences in
+    # the minimization path: e.g. 2025G data, Delta2D < 0.5 cm, pT 0-5 GeV (double Gaussian, 34k K0S):
+    # 334 without and 1199 with fit plots (which every fill job makes), numerical Hessian 334.
+    # Legacy fits with a forced positive-definite covariance (CovMatrixStatus 2) gave 253/1003.
+    # Returns None if the Hessian is not positive definite (e.g. a parameter at its limit).
+    npar = fitfunc.GetNpar()
+    params = np.array([float(fitres.Parameter(i)) for i in range(npar)])
+    parerrors = np.array([abs(float(fitres.ParError(i))) for i in range(npar)])
+    # fixed parameters (e.g. the shape ratios of the tied double Gaussian) get zero (co)variance
+    free = [i for i in range(npar) if not fitres.IsParameterFixed(i)]
+    xs, ys, es = [], [], []
+    for ibin in range(1, hist.GetNbinsX()+1):
+        x = hist.GetBinCenter(ibin)
+        e = hist.GetBinError(ibin)
+        if x < fitrange[0] or x > fitrange[1] or not e > 0: continue
+        xs.append(x); ys.append(hist.GetBinContent(ibin)); es.append(e)
+    if len(xs) <= len(free): return None
+    xs, ys, es = np.array(xs), np.array(ys), np.array(es)
+    def chi2(p):
+        fitfunc.SetParameters(array('d', p))
+        return float(np.sum(((ys - np.array([fitfunc.Eval(x) for x in xs])) / es)**2))
+    steps = np.where(parerrors > 0, 0.05*parerrors, 1e-4*np.maximum(np.abs(params), 1e-6))
+    nfree = len(free)
+    hess = np.zeros((nfree, nfree))
+    try:
+        for a in range(nfree):
+            for b in range(a, nfree):
+                i, j = free[a], free[b]
+                vals = []
+                for si, sj in ((1, 1), (1, -1), (-1, 1), (-1, -1)):
+                    p = params.copy()
+                    p[i] += si*steps[i]
+                    p[j] += sj*steps[j]
+                    vals.append(chi2(p))
+                hess[a, b] = hess[b, a] = (vals[0] - vals[1] - vals[2] + vals[3]) / (4.*steps[i]*steps[j])
+    finally:
+        fitfunc.SetParameters(array('d', params))
+    if not np.all(np.isfinite(hess)): return None
+    try:
+        np.linalg.cholesky(hess)
+        freecov = 2.*np.linalg.inv(hess)
+    except np.linalg.LinAlgError:
+        return None
+    cov = np.zeros((npar, npar))
+    cov[np.ix_(free, free)] = freecov
+    return cov
+
+
+def _signal_integral_and_error(fitres, model, fitrange, hist=None, fitfunc=None, info=None):
     # integral of the signal component only, with its uncertainty propagated
     # from the full fit covariance matrix (so correlations between signal and
     # background parameters are taken into account): err^2 = g^T C g,
     # with g the gradient of the signal integral w.r.t. the signal parameters
     # (the integral does not depend on the background parameters).
+    # The covariance comes from a numerical chi2 Hessian if hist and fitfunc are given
+    # (see _chi2_hessian_covariance, since 2026-12-09), else (or if that fails) from Minuit.
     nsig = 3 if model == 'single' else 5
     params = np.array([float(fitres.Parameter(i)) for i in range(nsig)])
-    cov = np.array([[float(fitres.CovMatrix(i, j)) for j in range(nsig)] for i in range(nsig)])
+    cov = None
+    if hist is not None and fitfunc is not None:
+        fullcov = _chi2_hessian_covariance(hist, fitfunc, fitres, fitrange)
+        if fullcov is not None: cov = fullcov[:nsig, :nsig]
+    if info is not None: info['cov_source'] = 'hessian' if cov is not None else 'minuit'
+    if cov is None:
+        cov = np.array([[float(fitres.CovMatrix(i, j)) for j in range(nsig)] for i in range(nsig)])
     integral = _signal_integral(params, model, fitrange[0], fitrange[1])
     grad = np.zeros(nsig)
     for i in range(nsig):
@@ -223,7 +313,7 @@ def _signal_integral_and_error(fitres, model, fitrange):
     return integral, error
 
 
-def _peak_count_from_fit(globfit, globres, backfit, model, fitrange, binwidth, info=None):
+def _peak_count_from_fit(globfit, globres, backfit, model, fitrange, binwidth, info=None, hist=None):
     # number of instances in the peak (and its uncertainty) from a signal+background fit
     # info: optional dict, filled with the fallback flags (see fit records below)
     params = globres.GetParams()
@@ -238,7 +328,10 @@ def _peak_count_from_fit(globfit, globres, backfit, model, fitrange, binwidth, i
         if info is not None:
             info['full_integral_fallback'] = 1
         return npeak, total_error
-    integral, error = _signal_integral_and_error(globres, model, fitrange)
+    integral, error = _signal_integral_and_error(globres, model, fitrange, hist=hist, fitfunc=globfit, info=info)
+    if info is not None:
+        # Minuit-covariance error, for comparison (diagnostics only)
+        info['npeak_error_minuit'] = float(_signal_integral_and_error(globres, model, fitrange)[1] / binwidth)
     if not np.isfinite(error):
         print('WARNING in count_peak: signal integral error not computable'
               + ' (invalid covariance matrix?), using the error on the full fit integral instead')
@@ -283,12 +376,16 @@ def _fit_record(prefix, fitfunc, fitres, hist=None, fitrange=None, model=None):
         sigmas = [abs(float(fitfunc.GetParameter(2)))]
         if model == 'double':
             sigmas.append(abs(float(fitfunc.GetParameter(4))))
+        if model == 'doubletied':
+            sigmas.append(abs(float(fitfunc.GetParameter(2)*fitfunc.GetParameter(4))))
         sigmas.sort()
         meanlim = ft.peak_mean_limits(fitrange)
         siglim = ft.peak_sigma_limits(hist)
         amps = [float(fitfunc.GetParameter(1))]
         if model == 'double':
             amps.append(float(fitfunc.GetParameter(3)))
+        if model == 'doubletied':
+            amps.append(float(fitfunc.GetParameter(1)*fitfunc.GetParameter(3)))
         ampfloor = 1e-3 * max(float(hist.GetMaximum()), 1e-12)
         rec.update({
             prefix + 'amp_zero': int(any(a <= ampfloor for a in amps)),
@@ -302,7 +399,7 @@ def _fit_record(prefix, fitfunc, fitres, hist=None, fitrange=None, model=None):
 
 
 def _make_signal_fit(hist, fitrange, fitcenter, model, background_params, background_degree, funcname,
-                     xcenter=0., xscale=1.):
+                     xcenter=0., xscale=1., ratios=None):
     peak_height = max(hist.GetMaximum() / 2., 1e-6)
     peak_width = max(hist.GetRMS(), hist.GetBinWidth(1), 1e-6)
 
@@ -321,6 +418,19 @@ def _make_signal_fit(hist, fitrange, fitcenter, model, background_params, backgr
         else:
             guess += [background_params['a0'], background_params['a1'], background_params['a2']]
         return ft.poly_plus_doublegauss_fit(hist, fitrange, guess, funcname=funcname, xcenter=xcenter, xscale=xscale)
+
+    if model == 'doubletied':
+        # ratios = (rA, rs[, sigma1]) of the reference fit; sigma1 (if given) seeds the core width
+        rA, rs = ratios[0], ratios[1]
+        siglim = ft.peak_sigma_limits(hist)
+        core = ratios[2] if (len(ratios) > 2 and ratios[2] is not None) else peak_width / 4.
+        core = min(max(core, siglim[0]*1.01), siglim[1]*0.99)
+        guess = [fitcenter, peak_height, core, rA, rs]
+        if background_degree == 1:
+            guess += [background_params['a0'], background_params['a1']]
+        else:
+            guess += [background_params['a0'], background_params['a1'], background_params['a2']]
+        return ft.poly_plus_doublegauss_tied_fit(hist, fitrange, guess, funcname=funcname, xcenter=xcenter, xscale=xscale)
 
     raise ValueError('Unknown signal model {}'.format(model))
 
@@ -525,7 +635,7 @@ def count_peak(hist, label, extrainfo, gargs, mode='subtract'):
             # full fit integral if the background component is unphysical)
             signal_model                                        = 'single' if hist.GetEffectiveEntries() <= singleGauss else 'double'
             npeak, npeak_error                                  = _peak_count_from_fit(globfit, globres, backfit2, signal_model,
-                                                                                       fitrange, sidexbinwidth, info=record)
+                                                                                       fitrange, sidexbinwidth, info=record, hist=hist)
             if record is not None: record['method'] = 'fit'
 
             # Calculate peak width and error for confidence study
@@ -678,6 +788,36 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
     if need_signal_fit:
         best_signal = _select_model(signal_candidates, tag='signal fit')
 
+        # forced model (--fitmodelsync in mcvsdata_fill.py): use the model of a reference fit of
+        # another sample (same cell) instead of the own selection. A reference double Gaussian is
+        # imposed with its shape: second component A1*rA, sigma1*rs with rA, rs fixed ('doubletied').
+        # The forced fit is used if MIGRAD converged; otherwise the own selection is kept.
+        forcemodel = gargs.get('forcemodel')
+        if forcemodel is not None:
+            forced = None
+            fdeg = forcemodel['bkgdeg']
+            if forcemodel['model'] == 'single':
+                forced = [c for c in signal_candidates if c['model'] == 'single' and c['background_degree'] == fdeg][0]
+            else:
+                background_seed = _background_params_for_degree(best_backfit_params, fdeg)
+                fitfunc, fitparamdict, fitobj, fitres = _make_signal_fit(
+                    hist, fitrange, fitcenter, 'doubletied', background_seed, fdeg,
+                    'adaptive_doubletied_pol{}'.format(fdeg),
+                    xcenter=fitcenter, xscale=bkgxscale, ratios=forcemodel['ratios'])
+                forced = _make_candidate('doubletied', fdeg, fitfunc, fitparamdict, fitobj, fitres)
+            forced_ok = bool(forced['converged'])
+            print('Adaptive signal fit forced to {}: {}'.format(
+                _candidate_name(forced), 'used' if forced_ok else
+                'not converged (status {}), keeping {}'.format(forced['status'], _candidate_name(best_signal))))
+            if record is not None:
+                record.update({'forced_model': forcemodel['model'], 'forced_bkgdeg': fdeg,
+                               'forced_fallback': int(not forced_ok),
+                               'free_model': best_signal['model'],
+                               'free_bkgdeg': best_signal['background_degree']})
+            if forced_ok:
+                forced['selection'] = 'forced'
+                best_signal = forced
+
         globfit = best_signal['fitfunc']
         paramdict = best_signal['paramdict']
         globres = best_signal['fitres']
@@ -689,8 +829,15 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
                            'sig_bkgdeg': signal_background_degree,
                            'selection': best_signal['selection'],
                            'n_usable': int(sum(c['usable'] for c in signal_candidates)),
+                           'n_sigma_capped': int(sum(bool(c.get('sigma_capped')) for c in signal_candidates)),
                            'n_candidates': len(signal_candidates)})
             record.update(_fit_record('sig_', globfit, globres, hist=hist, fitrange=fitrange, model=signal_model))
+            # peak shape of this fit, so that it can serve as reference for another sample (fitmodelsync)
+            if signal_model == 'double':
+                p = [float(globfit.GetParameter(i)) for i in range(5)]
+                if p[1] != 0 and p[2] != 0:
+                    record.update({'sig_ampratio': p[3]/p[1], 'sig_sigmaratio': abs(p[4]/p[2]),
+                                   'sig_sigmacore': abs(p[2])})
 
         print('Adaptive signal fit: {} + pol{} with chi2/ndf = {:.4g}/{:d} = {:.4g}'.format(
             signal_model, signal_background_degree, best_signal['chi2'], best_signal['ndf'], best_signal['chi2_ndf']))
@@ -757,7 +904,7 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
     if mode == 'subtract' or mode == 'hybrid':
         if hist.GetEffectiveEntries() > 50 and best_signal is not None:
             npeak, npeak_error = _peak_count_from_fit(globfit, globres, backfit2, signal_model,
-                                                      fitrange, sidexbinwidth, info=record)
+                                                      fitrange, sidexbinwidth, info=record, hist=hist)
             confidence = float(abs(globfit2.GetParameter(2)))
             conf_error = float(abs(globfit2.GetParError(2)))
             if record is not None:
@@ -863,8 +1010,10 @@ def count_peak_compare(hist, label, extrainfo, gargs, mode='subtract'):
 def count_peak_unbinned(values, weights, variable, mode='subtract',
                         label=None, lumi=None, extrainfo=None,
                         histname='sideband', plotdir=None,
-                        fit_strategy='legacy', fitrecord=None):
+                        fit_strategy='legacy', fitrecord=None, forcemodel=None):
     # fitrecord: optional dict, filled with fit diagnostics (see _fit_record); counts are unaffected
+    # forcemodel: optional dict {'model': 'single'|'double', 'bkgdeg': 1|2, 'ratios': (rA, rs, sigma1)}
+    #             to impose the model of a reference fit (adaptive strategy only, see count_peak_adaptive)
     # make a ROOT histogram with the values and weights
     counts  = np.histogram(values, variable['bins'], weights=weights)[0]
     errors  = np.sqrt(np.histogram(values, variable['bins'], weights=np.power(weights,2))[0])
@@ -899,6 +1048,9 @@ def count_peak_unbinned(values, weights, variable, mode='subtract',
     fitinfo['helpdir2']     = singleGaussdir
     fitinfo['fitstrategy']  = fit_strategy
     fitinfo['fitrecord']    = fitrecord
+    fitinfo['forcemodel']   = forcemodel
+    if forcemodel is not None and fit_strategy != 'adaptive':
+        raise Exception('ERROR: forcemodel is only implemented for the adaptive fit strategy.')
 
     # decorate extrainfo so plots display which fit strategy was used
     if extrainfo is None:

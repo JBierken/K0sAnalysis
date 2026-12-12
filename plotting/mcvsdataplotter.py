@@ -67,7 +67,8 @@ def loadobjects(histfile, histdim=1):
     mchistlist = []
     datahistlist = []
     for hist in histlist:
-        if 'sim' in hist.GetName() or 'Sim' in hist.GetName():
+        # (' ref.': data of a reference era that takes the place of simulation, mcvsdata_submit.py --refera)
+        if 'sim' in hist.GetName() or 'Sim' in hist.GetName() or hist.GetName().endswith(' ref.'):
             mchistlist.append(hist)
         elif 'data' in hist.GetName() or 'Data' in hist.GetName():
             datahistlist.append(hist)
@@ -271,7 +272,8 @@ def plotmcvsdata(mchistlist, datahistlist, outfile,
     legentries = []
     for hist in mchistlist: legentries.append({'hist': hist, 'label': hist.GetTitle(), 'options': 'f'})
     legentries.append({'hist': mchistsum, 'label': 'Stat. uncertainty', 'options': 'f'})
-    if drawdata: legentries.append({'hist': hist0, 'label': 'Data', 'options': 'ep'})
+    isref = mchistlist[0].GetName().endswith(' ref.')
+    if drawdata: legentries.append({'hist': hist0, 'label': hist0.GetTitle() if isref else 'Data', 'options': 'ep'})
     # normal (row-first) filling:
     #for l in legentries: leg.AddEntry(l['hist'], l['label'], l['options'])
     # trick for column-first filling:
@@ -432,7 +434,7 @@ def plotmcvsdata(mchistlist, datahistlist, outfile,
     yax.SetNdivisions(4,5,0,ROOT.kTRUE)
     yax.SetLabelFont(10*labelfont+3)
     yax.SetLabelSize(labelsize)
-    yax.SetTitle('Data/Sim.')
+    yax.SetTitle('Data/Ref.' if mchistlist[0].GetName().endswith(' ref.') else 'Data/Sim.')
     yax.SetTitleFont(10*axtitlefont+3)
     yax.SetTitleSize(axtitlesize)
     yax.SetTitleOffset(1.5)
