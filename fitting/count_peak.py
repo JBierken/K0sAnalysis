@@ -71,6 +71,15 @@ ADAPTIVE_FTEST_ALPHA = 0.05
 # N_eff > 1000 (since 2026-12-09).
 ADAPTIVE_SIGMA_RATIO_MAX = 5.
 
+# lowest allowed value of the background component in the fit window (entries per bin).
+# Below it the fit is unphysical: _peak_count_from_fit then counts the full fit integral
+# (signal + background), i.e. about every candidate in the window. In count_peak_adaptive a
+# signal fit whose background goes below it is not eligible (since 2026-12-12). Why: 2022preEE
+# data, Delta2D < 0.5 cm, -2.5 < eta < -1.6: the F-test picked double + pol2 (chi2/ndf 0.90,
+# sigma2 at the 30 MeV limit) whose wide Gaussian took the background, with a pol2 down to -10;
+# the count was 8632 of the 8651 candidates in the window, data/sim 2.17 against ~0.8 elsewhere.
+BACKGROUND_MIN = -5.
+
 # complexity rank of the signal model (None = background-only fit)
 _SIGNAL_RANK = {None: 0, 'single': 0, 'double': 1}
 
@@ -125,8 +134,22 @@ def _make_candidate(model, degree, fitfunc, paramdict, fitobj, fitres):
         'usable': usable,
         'sigma_ratio': sigma_ratio,
         'sigma_capped': sigma_capped,
+        'bkg_negative': False,
         'selection': None,
     }
+
+
+def _flag_negative_background(candidate, fitrange, xcenter, xscale):
+    # mark a signal+background candidate whose background component goes below BACKGROUND_MIN
+    # in the fit window as not usable (see BACKGROUND_MIN)
+    backfit = _make_background_component(candidate['paramdict'], candidate['background_degree'], fitrange,
+                                         xcenter=xcenter, xscale=xscale)
+    bmin = backfit.GetMinimum(fitrange[0], fitrange[1])
+    candidate['bkg_min'] = float(bmin)
+    if not bmin >= BACKGROUND_MIN:
+        candidate['bkg_negative'] = True
+        candidate['usable'] = False
+    return candidate
 
 
 def _candidate_name(candidate):
@@ -166,8 +189,10 @@ def _select_model(candidates, alpha=ADAPTIVE_FTEST_ALPHA, tag='fit'):
     # (preferring converged fits) and print a warning.
     usable = [c for c in candidates if c['usable']]
     if len(usable) == 0:
-        # (double Gaussians above ADAPTIVE_SIGMA_RATIO_MAX only if nothing else is left)
-        candidates_nocap = [c for c in candidates if not c.get('sigma_capped')] or list(candidates)
+        # (double Gaussians above ADAPTIVE_SIGMA_RATIO_MAX and fits with a negative background
+        #  component only if nothing else is left)
+        candidates_nocap = ([c for c in candidates if not (c.get('sigma_capped') or c.get('bkg_negative'))]
+                            or [c for c in candidates if not c.get('sigma_capped')] or list(candidates))
         pool = ([c for c in candidates_nocap if c['converged']]
                 or [c for c in candidates_nocap if np.isfinite(c['chi2_ndf'])]
                 or list(candidates_nocap))
@@ -195,6 +220,7 @@ def _select_model(candidates, alpha=ADAPTIVE_FTEST_ALPHA, tag='fit'):
         current = best_next
     current['selection'] = 'ftest'
     skipped = [_candidate_name(c) + (' (sigma ratio {:.3g})'.format(c['sigma_ratio']) if c.get('sigma_capped') else '')
+               + (' (negative background)' if c.get('bkg_negative') else '')
                for c in candidates if not c['usable']]
     print('Adaptive {} selection: {}{}{}'.format(
         tag, _candidate_name(current),
@@ -336,7 +362,7 @@ def _peak_count_from_fit(globfit, globres, backfit, model, fitrange, binwidth, i
         info['full_integral_fallback'] = 0
         info['signal_error_fallback'] = 0
     # background component unphysical: count the full fit integral (with its own error)
-    if allow_full_integral and backfit.GetMinimum(fitrange[0], fitrange[1]) < -5:
+    if allow_full_integral and backfit.GetMinimum(fitrange[0], fitrange[1]) < BACKGROUND_MIN:
         npeak = globfit.Integral(fitrange[0], fitrange[1]) / binwidth
         if info is not None:
             info['full_integral_fallback'] = 1
@@ -854,7 +880,9 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
                 hist, fitrange, fitcenter, model, background_seed, background_degree, funcname,
                 xcenter=fitcenter, xscale=bkgxscale
             )
-            signal_candidates.append(_make_candidate(model, background_degree, fitfunc, fitparamdict, fitobj, fitres))
+            signal_candidates.append(_flag_negative_background(
+                _make_candidate(model, background_degree, fitfunc, fitparamdict, fitobj, fitres),
+                fitrange, fitcenter, bkgxscale))
 
     # peak width ("confidence"): selected single Gaussian + polN fit
     best_confidence = _select_model([c for c in signal_candidates if c['model'] == 'single'], tag='confidence fit')
@@ -903,11 +931,16 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
                     hist, fitrange, fitcenter, 'doubletied', background_seed, fdeg,
                     'adaptive_doubletied_pol{}'.format(fdeg),
                     xcenter=fitcenter, xscale=bkgxscale, ratios=forcemodel['ratios'])
-                forced = _make_candidate('doubletied', fdeg, fitfunc, fitparamdict, fitobj, fitres)
-            forced_ok = bool(forced['converged'])
+                forced = _flag_negative_background(
+                    _make_candidate('doubletied', fdeg, fitfunc, fitparamdict, fitobj, fitres),
+                    fitrange, fitcenter, bkgxscale)
+            # (a forced fit with a negative background component would count the full fit integral)
+            forced_ok = bool(forced['converged']) and not forced['bkg_negative']
             print('Adaptive signal fit forced to {}: {}'.format(
                 _candidate_name(forced), 'used' if forced_ok else
-                'not converged (status {}), keeping {}'.format(forced['status'], _candidate_name(best_signal))))
+                '{}, keeping {}'.format('negative background (minimum {:.3g})'.format(forced['bkg_min'])
+                                        if forced['bkg_negative'] else 'not converged (status {})'.format(forced['status']),
+                                        _candidate_name(best_signal))))
             if record is not None:
                 record.update({'forced_model': forcemodel['model'], 'forced_bkgdeg': fdeg,
                                'forced_fallback': int(not forced_ok),
@@ -929,6 +962,7 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
                            'selection': best_signal['selection'],
                            'n_usable': int(sum(c['usable'] for c in signal_candidates)),
                            'n_sigma_capped': int(sum(bool(c.get('sigma_capped')) for c in signal_candidates)),
+                           'n_bkg_negative': int(sum(bool(c.get('bkg_negative')) for c in signal_candidates)),
                            'n_candidates': len(signal_candidates)})
             record.update(_fit_record('sig_', globfit, globres, hist=hist, fitrange=fitrange, model=signal_model))
             # peak shape of this fit, so that it can serve as reference for another sample (fitmodelsync)
