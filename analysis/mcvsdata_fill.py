@@ -18,6 +18,7 @@ from array import array
 sys.path.append(os.path.abspath(os.path.join(os.path.dirname(__file__),'..')))
 from fitting.count_peak import count_peak_unbinned, fit_peak_template, FIXEDSHAPE_BKGDEG
 from reweighting.pileup.pileupreweighter import PileupReweighter
+from tools.lambdaveto import lambda_veto_mask
 
 
 # Input files on the IIHE dCache (/pnfs/iihe/cms/store/...) are read over xrootd instead of the
@@ -235,7 +236,16 @@ if __name__=='__main__':
     #         not apply to these cells
     parser.add_argument(        '--fixedshape',                                         default='off',
                                 choices=['off', 'weak'])
+    # Lambda veto for K0S candidates (laurelin tree): keep only candidates with both p-pi masses more than
+    # this many MeV away from the Lambda mass; 0 = off (default). Removes the fake K0S peak that the K0S/Lambda
+    # choice in the ntuplizer makes out of prompt pairs, see tools/lambdaveto.py. It only does so fully if the
+    # value is at least the largest distance of the K0S mass window to the K0S mass (62.4 MeV for 0.44-0.56).
+    parser.add_argument(        '--lambdaveto',             type=float,                 default=0.)
     args = parser.parse_args()
+    if args.lambdaveto<0:
+        raise Exception('ERROR: --lambdaveto must be >= 0 (in MeV).')
+    if args.lambdaveto>0 and args.treename!='laurelin':
+        raise Exception('ERROR: --lambdaveto is only defined for the K0S tree (laurelin), not for {}.'.format(args.treename))
     if args.fixedshape!='off' and args.fitstrategy!='adaptive':
         raise Exception('ERROR: --fixedshape {} requires --fitstrategy adaptive.'.format(args.fixedshape))
     if args.fitmodelsync!='off' and args.fitstrategy!='adaptive':
@@ -558,6 +568,13 @@ if __name__=='__main__':
             nanmask               = np.isnan(varvalues)
             rangemask             = ((varvalues > variable['bins'][0]) & (varvalues < variable['bins'][-1]))
             totalmask             = ((~nanmask) & rangemask)
+            if args.lambdaveto>0:
+                vetomask          = lambda_veto_mask(tree, args.lambdaveto/1000., entry_stop=nentries)
+                if splitmask is not None:
+                    vetomask      = vetomask[splitmask]
+                print('Lambda veto ({:g} MeV) keeps {} of {} candidates.'.format(
+                    args.lambdaveto, int(np.count_nonzero(vetomask)), len(vetomask)))
+                totalmask         = (totalmask & vetomask)
 
             # initialize a dummy secondary variable if it was not provided
             # (easier than if else statements below)
@@ -1334,6 +1351,7 @@ if __name__=='__main__':
         fitstrategy_st    = ROOT.TNamed('fitstrategy', str(args.fitstrategy))
         fitstrategy_st.Write()
         ROOT.TNamed('fitmodelsync', str(args.fitmodelsync)).Write()
+        ROOT.TNamed('lambdaveto', '{:g}'.format(args.lambdaveto)).Write()
         ROOT.TNamed('fixedshape', json.dumps({'mode': args.fixedshape if len(WEAKCELLS)>0 or args.fixedshape=='off'
                                                        else args.fixedshape+' (no weak cells)',
                                               'bkgdeg': FIXEDSHAPE_BKGDEG,

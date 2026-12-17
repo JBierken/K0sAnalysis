@@ -68,6 +68,8 @@ if __name__=='__main__':
     # fixed peak shape in cells that fail the merge criterion (adaptive, sideband, 2D with --binmerge auto),
     # see --fixedshape in mcvsdata_fill.py
     parser.add_argument(      '--fixedshape',     default='off',    choices=['off', 'weak'])
+    # Lambda veto for K0S candidates, in MeV (0 = off; use 62.5), see --lambdaveto in mcvsdata_fill.py
+    parser.add_argument(      '--lambdaveto',     default=0.,       type=float)
     # era-vs-era comparison (run 3): use the data of this era, scaled to the luminosity, instead of simulation
     parser.add_argument(      '--refera',         default=None)
     args = parser.parse_args()
@@ -313,6 +315,8 @@ if __name__=='__main__':
                         if 'extrainfos' in variable.keys():     extrainfos = variable['extrainfos'][:]
                         if 'info' in bkgmode.keys():            extrainfos.append(bkgmode['info'])
                         if 'info' in norm.keys():               extrainfos.append(norm['info'])
+                        if args.lambdaveto>0 and variable['treename']=='laurelin':
+                                                                extrainfos.append('#Lambda veto ({:g} MeV)'.format(args.lambdaveto))
                         doextrainfos    = True if len(extrainfos)>0 else False
            
                         # make command for filling
@@ -333,6 +337,8 @@ if __name__=='__main__':
                         cmd += ' -o {}'.format(histfile)
                         if args.nprocess>0:                     cmd += ' -n {}'.format(args.nprocess)
                         cmd += ' --fitstrategy {}'.format(args.fitstrategy)
+                        if args.lambdaveto>0 and variable['treename']=='laurelin':
+                                                                cmd += ' --lambdaveto {:g}'.format(args.lambdaveto)
                         # add args for normalization
                         if norm['type'] is not None:            cmd += ' --normmode {}'.format(norm['type'])
                         if norm['type'] in ['range', 'rangeperbin']:

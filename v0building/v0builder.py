@@ -44,7 +44,12 @@ def stage_out(src, dst, ntries=3, wait=30):
   if os.path.exists(dst): os.remove(dst)
   raise Exception('ERROR: could not copy {} to {}'.format(src, dst))
 
-def build_chunk(branches, selection_name, isdata):
+# optional per-track branches (only in ntuples of the d0-cut test, 2026-12-17), copied if present:
+# impact parameter wrt the beam line, its uncertainty, and PackedCandidate::lostInnerHits (-1 = valid hit in BPix layer 1)
+TRACKVARS = {'D0BSPos': '_d0Pos', 'D0BSUncPos': '_d0UncPos', 'D0BSNeg': '_d0Neg', 'D0BSUncNeg': '_d0UncNeg',
+             'InnerHitsPos': '_innerHitsPos', 'InnerHitsNeg': '_innerHitsNeg'}
+
+def build_chunk(branches, selection_name, isdata, mind0sig=0.):
   ### make the output trees (nimloth, celeborn, laurelin, telperion) for one chunk of events.
   # Everything here is per event, so the result for a file is the concatenation of the chunks.
   # Returns (trees, cutflow), with cutflow an ordered dict {name: count} including
@@ -99,6 +104,11 @@ def build_chunk(branches, selection_name, isdata):
                                   'cospointingBS':    cospointingBS
                               }
     (selmask, allmasks)       = selection(branches, selection_name, extra=extra, cutflow=True)
+    # optional cut on d0/sigma(d0) of both tracks (same quantity and sign as in the ntuplizer)
+    if mind0sig>0:
+      for q in ['Pos', 'Neg']:
+        allmasks['d0sig'+q.lower()] = (branches['_V0D0BS'+q]/branches['_V0D0BSUnc'+q] >= mind0sig)
+        selmask               = (selmask & allmasks['d0sig'+q.lower()])
 
     # fill nimloth
     nimloth                   = {}
@@ -192,6 +202,11 @@ def build_chunk(branches, selection_name, isdata):
       telperion['_nTrueInt']  = ak.flatten( (branches['_V0Pt'][telperionmask]>-1.)*branches['_nTrueInt'] )
 
 
+    for key, name in TRACKVARS.items():
+      if '_V0'+key not in branches.fields: continue
+      laurelin[name]          = ak.flatten(branches['_V0'+key][laurelinmask])
+      telperion[name]         = ak.flatten(branches['_V0'+key][telperionmask])
+
     cutflow                   = {'Before selection': int(ak.count(selmask))}
     for maskname, mask in allmasks.items(): cutflow[maskname] = int(np.sum(mask))
     cutflow['all']            = int(np.sum(selmask))
@@ -211,6 +226,8 @@ if __name__=='__main__':
   parser.add_argument(      '--transfer',   default=False,      action='store_true')
   parser.add_argument(      '--stepsize',   default=10000,      type=int,
                         help='number of entries read and processed at once')
+  parser.add_argument(      '--mind0sig',   default=0.,         type=float,
+                        help='cut on d0/sigma(d0) wrt the beam line of both tracks (0: off; needs the _V0D0BS* branches)')
   args = parser.parse_args()
 
   # check selection_name
@@ -291,7 +308,7 @@ if __name__=='__main__':
     for branches in tree.iterate(branchnames, step_size=args.stepsize, entry_stop=entry_stop):
         print('Processing chunk {}: {} entries'.format(len(chunks), len(branches)))
         sys.stdout.flush()
-        trees, chunkcutflow = build_chunk(branches, args.selection, isdata)
+        trees, chunkcutflow = build_chunk(branches, args.selection, isdata, mind0sig=args.mind0sig)
         chunks.append(trees)
         if cutflow is None: cutflow = dict(chunkcutflow)
         else:
