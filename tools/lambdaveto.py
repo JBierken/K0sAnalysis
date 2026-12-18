@@ -45,10 +45,10 @@ def lambda_masses(ptpos, ptneg, pt, eta, mass, trackdr):
     return np.where(residuals[0] <= residuals[1], masses[0], masses[1])
 
 
-def lambda_veto_mask(tree, window, entry_stop=None):
+def lambda_veto_mask(tree, window, entry_stop=None, entry_start=None):
     ### boolean mask (one entry per candidate): True if both p-pi masses are more than window (GeV) from the Lambda
     missing = [b for b in BRANCHES if b not in tree.keys()]
     if len(missing)>0:
         raise Exception('ERROR: the Lambda veto needs branches {}, which are not in the tree.'.format(missing))
-    values  = [tree[b].array(library='np', entry_stop=entry_stop) for b in BRANCHES]
+    values  = [tree[b].array(library='np', entry_start=entry_start, entry_stop=entry_stop) for b in BRANCHES]
     return (np.abs(lambda_masses(*values) - MLAMBDA) > window).all(axis=0)

@@ -56,18 +56,18 @@ def hash_to_unit(keys):
     return (x >> np.uint64(11)).astype(np.float64) / float(2**53)
 
 
-def get_split_mask(tree, nentries, splitrange):
-    # boolean mask selecting the entries whose event/run hash lies in splitrange = [lo, hi)
+def get_split_mask(tree, nentries, splitrange, entry_start=0):
+    # boolean mask selecting the entries [entry_start, nentries) whose event/run hash lies in splitrange = [lo, hi)
     lo, hi   = splitrange
     event_nb = None
     run_nb   = None
     for candidate_field in ['_eventNb', '_eventNum', '_eventID', 'event']:
         if candidate_field in tree.keys():
-            event_nb = tree[candidate_field].array(library='np', entry_stop=nentries)
+            event_nb = tree[candidate_field].array(library='np', entry_start=entry_start, entry_stop=nentries)
             break
     for candidate_field in ['_runNb', '_runNum', 'run']:
         if candidate_field in tree.keys():
-            run_nb = tree[candidate_field].array(library='np', entry_stop=nentries)
+            run_nb = tree[candidate_field].array(library='np', entry_start=entry_start, entry_stop=nentries)
             break
 
     if event_nb is not None:
@@ -78,7 +78,7 @@ def get_split_mask(tree, nentries, splitrange):
     else:
         # fallback: hash of the entry index (still uniform, but depends on entry order)
         print('WARNING: No event number field found for hash-based split, falling back to entry index.')
-        keys = np.arange(nentries, dtype=np.int64)
+        keys = np.arange(entry_start, nentries, dtype=np.int64)
 
     u = hash_to_unit(keys)
     return (u >= lo) & (u < hi)
@@ -241,6 +241,10 @@ if __name__=='__main__':
     # choice in the ntuplizer makes out of prompt pairs, see tools/lambdaveto.py. It only does so fully if the
     # value is at least the largest distance of the K0S mass window to the K0S mass (62.4 MeV for 0.44-0.56).
     parser.add_argument(        '--lambdaveto',             type=float,                 default=0.)
+    # read the trees in chunks of this many entries (0 = in one pass, as before); only the selected
+    # candidates of each chunk are kept, so memory scales with the kept candidates (for very large inputs,
+    # e.g. V0 files without the d0 cut in the ntuplizer)
+    parser.add_argument(        '--readchunk',              type=int,                   default=0)
     args = parser.parse_args()
     if args.lambdaveto<0:
         raise Exception('ERROR: --lambdaveto must be >= 0 (in MeV).')
@@ -503,56 +507,144 @@ if __name__=='__main__':
             msg   +=  ' of which {} will be read (using reweighting factor {}).'.format(  nentries, nentries_reweight)
             print(msg)
 
+            # The tree is read in chunks of args.readchunk entries (one chunk if 0). Per chunk the MC split,
+            # the x/y ranges and the Lambda veto are applied and only the kept candidates are stored; the
+            # global quantities (sum of generator weights in the split) are summed over the chunks and the
+            # normalization is applied at the end, with the same operations as for a single pass, so a single
+            # chunk gives bit-identical results.
+            chunksize             = args.readchunk if args.readchunk>0 else nentries
+            chunks                = [(c, min(c+chunksize, nentries)) for c in range(0, nentries, chunksize)]
+            if len(chunks)>1: print('Reading {} entries in {} chunks of {}.'.format(nentries, len(chunks), chunksize))
+            def read(branch, c0, c1):
+                return tree[branch].array(library='np', entry_start=c0, entry_stop=c1)
+
             # Optional MC split: keep the events whose hash value u in [0,1) falls in splitrange = [lo, hi).
             # The hash is computed from event/run number, so it is uncorrelated with entry order and kinematics,
             # and the subsets of different years (see get_mc_split_info in mcvsdata_getfiles.py) are disjoint.
-            splitmask = None
-            if (not isdata) and (not isdataref) and (splitrange is not None):
-                splitmask = get_split_mask(tree, nentries, splitrange)
-                nsel = int(np.count_nonzero(splitmask))
-                print('Applying MC split [{:.4f}, {:.4f}): selected {}/{} entries.'.format(
-                    splitrange[0], splitrange[1], nsel, nentries))
-                if nsel == 0:
-                    msg = 'ERROR: MC split {} selected 0 events.'.format(splitrange)
-                    raise Exception(msg)
-
-            # get weights
-            if isdata:
-                weights    = np.ones(nentries)
-            elif isdataref:
-                weights    = np.ones(nentries) * xsection * lumi
-            else:
-                rawweights          = tree[weightvarname].array(library='np', entry_stop=nentries)
-                # fraction of the generated sample in this split: the hash is independent of the selection,
-                # so it can be estimated from the selected events in the tree
-                splitfraction       = 1.
-                if splitmask is not None:
-                    splitfraction   = np.sum(rawweights[splitmask]) / np.sum(rawweights)
-                    rawweights      = rawweights[splitmask]
-                    print('MC split keeps a fraction {:.4f} of the sum of generator weights.'.format(splitfraction))
-
-                # do pileup reweighting first, so normalization uses post-pileup weights
-                # in case of per-era processing (need more elegant solution, but should work)
+            dosplit               = (not isdata) and (not isdataref) and (splitrange is not None)
+            if not isdata and not isdataref:
+                # pileup reweighting (done before normalization, so normalization uses post-pileup weights);
+                # per-era names are mapped back to their pileup year (need more elegant solution, but should work)
                 if year in ['2022postEEE', '2022postEEF', '2022postEEG']:
                     year_pu         = '2022postEE'
                 elif '2022' in year:
                     year_pu             = year.rstrip('BCD')
                 else:
                     year_pu             = year.rstrip('ABCDEFGHI')
-
                 pileupreweighter    = PileupReweighter(campaign, year_pu)
                 pileupreweighter.initsample(inputfile)
-                ntrueint            = tree['_nTrueInt'].array(library='np', entry_stop=nentries)
-                if splitmask is not None:
-                    ntrueint        = ntrueint[splitmask]
-                pileupreweight      = pileupreweighter.getreweight(ntrueint)
 
+            # 1D: dummy secondary variable (easier than if else statements below); its range needs the
+            # minimum and maximum over all entries
+            dim = 1
+            if yvariable is not None: dim = 2
+            elif variable is not None:
+                dummyvar            = tree.keys()[0]
+                dummymin            = None
+                dummymax            = None
+                for (c0, c1) in chunks:
+                    dummyvalues     = read(dummyvar, c0, c1)
+                    if dosplit:
+                        dummyvalues = dummyvalues[get_split_mask(tree, c1, splitrange, entry_start=c0)]
+                    if len(dummyvalues)==0: continue
+                    cmin, cmax      = np.min(dummyvalues), np.max(dummyvalues)
+                    dummymin        = cmin if dummymin is None else min(dummymin, cmin)
+                    dummymax        = cmax if dummymax is None else max(dummymax, cmax)
+                yvariable           = {'variable': dummyvar, 'bins': [dummymin/2., dummymax*2]}
+
+            nsel                  = 0
+            sumraw                = 0.
+            sumrawsplit           = 0.
+            nveto                 = 0
+            nvetoall              = 0
+            parts                 = {'w': [], 'x': [], 'y': [], 'm': []}
+            for (c0, c1) in chunks:
+                splitmask = None
+                if dosplit:
+                    splitmask = get_split_mask(tree, c1, splitrange, entry_start=c0)
+                    nsel     += int(np.count_nonzero(splitmask))
+
+                # unnormalized weights
+                if isdata or isdataref:
+                    rawpu           = None
+                else:
+                    rawweights      = read(weightvarname, c0, c1)
+                    sumraw          += np.sum(rawweights)
+                    if splitmask is not None:
+                        rawweights  = rawweights[splitmask]
+                        sumrawsplit += np.sum(rawweights)
+                    ntrueint        = read('_nTrueInt', c0, c1)
+                    if splitmask is not None:
+                        ntrueint    = ntrueint[splitmask]
+                    rawpu           = np.multiply(rawweights, pileupreweighter.getreweight(ntrueint))
+
+                # if no variable was specified, only the weights are needed
+                if variable is None:
+                    parts['w'].append(rawpu if rawpu is not None else np.ones(c1-c0))
+                    continue
+
+                # get the variable and some masks
+                varvalues           = read(variable['variable'], c0, c1)
+                if splitmask is not None:
+                    varvalues       = varvalues[splitmask]
+                nanmask             = np.isnan(varvalues)
+                rangemask           = ((varvalues > variable['bins'][0]) & (varvalues < variable['bins'][-1]))
+                totalmask           = ((~nanmask) & rangemask)
+                if args.lambdaveto>0:
+                    vetomask        = lambda_veto_mask(tree, args.lambdaveto/1000., entry_stop=c1, entry_start=c0)
+                    if splitmask is not None:
+                        vetomask    = vetomask[splitmask]
+                    nveto           += int(np.count_nonzero(vetomask))
+                    nvetoall        += len(vetomask)
+                    totalmask       = (totalmask & vetomask)
+
+                # get the secondary variable
+                yvarvalues          = read(yvariable['variable'], c0, c1)
+                if splitmask is not None:
+                    yvarvalues      = yvarvalues[splitmask]
+                ynanmask            = np.isnan(yvarvalues)
+                yrangemask          = ((yvarvalues >= yvariable['bins'][0]) & (yvarvalues <= yvariable['bins'][-1]))
+                totalmask           = (totalmask & (~ynanmask) & yrangemask)
+
+                # keep only the candidates inside the x and y ranges
+                # (the per-bin masks in histogram_from_events are stricter, so this changes nothing)
+                parts['x'].append(varvalues[totalmask])
+                parts['y'].append(yvarvalues[totalmask])
+                parts['w'].append(rawpu[totalmask] if rawpu is not None else np.ones(int(np.count_nonzero(totalmask))))
+                if sidevariable is not None:
+                    sidebandvalues  = read(sidevariable['variable'], c0, c1)
+                    if splitmask is not None:
+                        sidebandvalues = sidebandvalues[splitmask]
+                    parts['m'].append(sidebandvalues[totalmask])
+
+            if dosplit:
+                print('Applying MC split [{:.4f}, {:.4f}): selected {}/{} entries.'.format(
+                    splitrange[0], splitrange[1], nsel, nentries))
+                if nsel == 0:
+                    msg = 'ERROR: MC split {} selected 0 events.'.format(splitrange)
+                    raise Exception(msg)
+            if args.lambdaveto>0 and variable is not None:
+                print('Lambda veto ({:g} MeV) keeps {} of {} candidates.'.format(args.lambdaveto, nveto, nvetoall))
+
+            # normalize the weights
+            weights               = np.concatenate(parts['w']) if len(parts['w'])>0 else np.zeros(0)
+            if isdata:
+                pass
+            elif isdataref:
+                weights    = weights * xsection * lumi
+            else:
+                # fraction of the generated sample in this split: the hash is independent of the selection,
+                # so it can be estimated from the selected events in the tree
+                splitfraction       = 1.
+                if dosplit:
+                    splitfraction   = sumrawsplit / sumraw
+                    print('MC split keeps a fraction {:.4f} of the sum of generator weights.'.format(splitfraction))
                 # normalize to xsection*lumi with the sum of generator weights of all generated events
                 # (hCounter, scaled by the split fraction), so that the selection efficiency is kept.
                 # Until 2026-11-27 this divided by the sum of the selected (pileup-reweighted) weights,
                 # which set every simulation total to xsection*lumi (efficiency = 1).
                 # The pileup ratio is normalized to the MC profile (sum(w*mc) = 1), so it needs no extra factor.
-                weights             = np.multiply(rawweights, pileupreweight) / (sumweights * splitfraction) * xsection * lumi
+                weights             = weights / (sumweights * splitfraction) * xsection * lumi
 
             # correct for reading only part of the tree (data and simulation)
             weights               = weights * nentries_reweight
@@ -561,53 +653,10 @@ if __name__=='__main__':
             if variable is None:
                 return {'w': weights}
 
-            # get the variable and some masks
-            varvalues             = tree[variable['variable']].array(library='np', entry_stop=nentries)
-            if splitmask is not None:
-                varvalues         = varvalues[splitmask]
-            nanmask               = np.isnan(varvalues)
-            rangemask             = ((varvalues > variable['bins'][0]) & (varvalues < variable['bins'][-1]))
-            totalmask             = ((~nanmask) & rangemask)
-            if args.lambdaveto>0:
-                vetomask          = lambda_veto_mask(tree, args.lambdaveto/1000., entry_stop=nentries)
-                if splitmask is not None:
-                    vetomask      = vetomask[splitmask]
-                print('Lambda veto ({:g} MeV) keeps {} of {} candidates.'.format(
-                    args.lambdaveto, int(np.count_nonzero(vetomask)), len(vetomask)))
-                totalmask         = (totalmask & vetomask)
-
-            # initialize a dummy secondary variable if it was not provided
-            # (easier than if else statements below)
-            dim = 1
-            if yvariable is not None: dim = 2
-            else:
-                dummyvar            = tree.keys()[0]
-                dummyvalues         = tree[dummyvar].array(library='np', entry_stop=nentries)
-                if splitmask is not None:
-                    dummyvalues     = dummyvalues[splitmask]
-                dummymin            = np.min(dummyvalues)
-                dummymax            = np.max(dummyvalues)
-                yvariable           = {'variable': dummyvar, 'bins': [dummymin/2., dummymax*2]}
-
-            # get the secondary variable
-            yvarvalues            = tree[yvariable['variable']].array(library='np', entry_stop=nentries)
-            if splitmask is not None:
-                yvarvalues         = yvarvalues[splitmask]
-            ynanmask              = np.isnan(yvarvalues)
-            yrangemask            = ((yvarvalues >= yvariable['bins'][0]) & (yvarvalues <= yvariable['bins'][-1]))
-            totalmask             = (totalmask & (~ynanmask) & yrangemask)
-
-            # keep only the candidates inside the x and y ranges
-            # (the per-bin masks in histogram_from_events are stricter, so this changes nothing)
             events = {'dim': dim, 'yvariable': yvariable,
-                      'x': varvalues[totalmask], 'y': yvarvalues[totalmask], 'w': weights[totalmask]}
-
-            # get values of sideband variable
+                      'x': np.concatenate(parts['x']), 'y': np.concatenate(parts['y']), 'w': weights}
             if sidevariable is not None:
-                sidebandvalues      = tree[sidevariable['variable']].array(library='np', entry_stop=nentries)
-                if splitmask is not None:
-                    sidebandvalues  = sidebandvalues[splitmask]
-                events['m']         = sidebandvalues[totalmask]
+                events['m']         = np.concatenate(parts['m'])
         return events
 
 

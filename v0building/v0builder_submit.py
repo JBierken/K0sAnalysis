@@ -27,6 +27,9 @@ parser.add_argument(            '--runmode',    default='condor',   choices=['lo
 parser.add_argument(            '--samples',    default=None,       nargs='+',
                         help='only process input subdirectories whose relative path contains one of these strings'
                             +' (output subdirectories of other samples are then left untouched)')
+parser.add_argument(            '--mind0sig',   default=0.,         type=float,
+                        help='passed to v0builder.py: minimum d0/sigma(d0) of both tracks (0 = no cut);'
+                            +' needs ntuples with the _V0D0BS* branches')
 args = parser.parse_args()
 
 # check selection name
@@ -86,6 +89,7 @@ for indirname in sorted(inputfiles.keys()):
         cmd += ' -o {}'.format(outputfile)
         cmd += ' -s {}'.format(args.selection)
         if args.transfer: cmd += ' --transfer'
+        if args.mind0sig>0: cmd += ' --mind0sig {}'.format(args.mind0sig)
         cmds.append(cmd)
 
 # submit jobs

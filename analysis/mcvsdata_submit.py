@@ -70,6 +70,8 @@ if __name__=='__main__':
     parser.add_argument(      '--fixedshape',     default='off',    choices=['off', 'weak'])
     # Lambda veto for K0S candidates, in MeV (0 = off; use 62.5), see --lambdaveto in mcvsdata_fill.py
     parser.add_argument(      '--lambdaveto',     default=0.,       type=float)
+    # read the input trees in chunks of this many entries (0 = one pass), see --readchunk in mcvsdata_fill.py
+    parser.add_argument(      '--readchunk',      default=0,        type=int)
     # era-vs-era comparison (run 3): use the data of this era, scaled to the luminosity, instead of simulation
     parser.add_argument(      '--refera',         default=None)
     args = parser.parse_args()
@@ -339,6 +341,7 @@ if __name__=='__main__':
                         cmd += ' --fitstrategy {}'.format(args.fitstrategy)
                         if args.lambdaveto>0 and variable['treename']=='laurelin':
                                                                 cmd += ' --lambdaveto {:g}'.format(args.lambdaveto)
+                        if args.readchunk>0:                    cmd += ' --readchunk {}'.format(args.readchunk)
                         # add args for normalization
                         if norm['type'] is not None:            cmd += ' --normmode {}'.format(norm['type'])
                         if norm['type'] in ['range', 'rangeperbin']:
