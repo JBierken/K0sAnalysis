@@ -1,3 +1,4 @@
+#include <stdexcept>
 /*
 Perform Z -> mu+mu- skimming.
 Runs on a single input file and produces a single output file.
@@ -285,6 +286,14 @@ void skimFile(const std::string&        inputFilePath,
     //       for new iteration of the kshort study: nL_max = 20, nJets_max = 100
     static const unsigned nL_max                    = 20;
     static const unsigned nJets_max                 = 100;
+    // every branch read below must exist and be enabled: SetBranchAddress on a missing branch only prints an error,
+    // and the variable then keeps its initial value (seen 2026-12-23 with _nLight in a test of slimmed ntuples)
+    for( const char* name : {"_nL", "_nLight", "_nMu", "_lPOGMedium", "_lPt", "_lCharge", "_passTrigger_mm", "_lEta",
+                             "_lPhi", "_lE", "_nJets", "_jetPt", "_jetEta", "_jetPhi"} ){
+        if( !inputTreePtr->GetBranch(name) || !inputTreePtr->GetBranchStatus(name) ){
+            throw std::runtime_error( std::string("ERROR: input branch ") + name + " is missing or disabled" );
+        }
+    }
     UInt_t _nL;                                     inputTreePtr->SetBranchAddress("_nL",               &_nL);
     UInt_t _nLight;                                 inputTreePtr->SetBranchAddress("_nLight",           &_nLight);
     UInt_t _nMu;                                    inputTreePtr->SetBranchAddress("_nMu",              &_nMu);
