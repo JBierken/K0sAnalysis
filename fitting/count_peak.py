@@ -80,6 +80,18 @@ ADAPTIVE_SIGMA_RATIO_MAX = 5.
 # the count was 8632 of the 8651 candidates in the window, data/sim 2.17 against ~0.8 elsewhere.
 BACKGROUND_MIN = -5.
 
+# largest allowed shift of the peak mean of a forced fit (--fitmodelsync) from the sample's own
+# (free) selected fit, in units of the larger core width of the two. A forced fit that moves
+# further, or whose mean is at a limit, is not used: the own selection is kept (forced_fallback).
+# Why: the forced fit can converge (MIGRAD and HESSE OK) to a minimum where the "peak" sits on the
+# background at the edge of the mean range, e.g. 2024G simulation without the d0 cut, Lambda veto,
+# rpv_vs_phi, Delta2D < 0.5 cm, phi 2-3 (N_eff 5.2M): doubletied mean 0.5296 GeV against 0.498 in
+# the free fit (9 sigma), chi2 p = 0, npeak 0 instead of ~57k; with --normsource binsum that one
+# cell pulled the whole map down by ~17%. Same in rpvsig_vs_pt (mean 0.45, 12 sigma). For a genuine
+# forced fit both means come from the same histogram and differ by much less than one width
+# (since 2026-12-21).
+FORCED_MEAN_MAXSHIFT = 3.
+
 # complexity rank of the signal model (None = background-only fit)
 _SIGNAL_RANK = {None: 0, 'single': 0, 'double': 1}
 
@@ -150,6 +162,34 @@ def _flag_negative_background(candidate, fitrange, xcenter, xscale):
         candidate['bkg_negative'] = True
         candidate['usable'] = False
     return candidate
+
+
+def _peak_mean_and_core(candidate):
+    # peak mean and core (narrowest) width of a single, double or doubletied signal candidate
+    f = candidate['fitfunc']
+    mean = float(f.GetParameter(0))
+    sigmas = [abs(float(f.GetParameter(2)))]
+    if candidate['model'] == 'double':
+        sigmas.append(abs(float(f.GetParameter(4))))
+    if candidate['model'] == 'doubletied':
+        sigmas.append(abs(float(f.GetParameter(2)*f.GetParameter(4))))
+    return mean, min(sigmas)
+
+
+def _forced_mean_check(forced, free, fitrange):
+    # (ok, shift in units of the larger core width) for a forced fit against the own free selection,
+    # see FORCED_MEAN_MAXSHIFT
+    fmean, fcore = _peak_mean_and_core(forced)
+    if _at_limit(fmean, ft.peak_mean_limits(fitrange)):
+        return False, np.inf
+    if free['model'] not in ('single', 'double'):
+        return True, np.nan
+    omean, ocore = _peak_mean_and_core(free)
+    width = max(fcore, ocore)
+    if not (np.isfinite(fmean) and np.isfinite(omean) and width > 0):
+        return False, np.inf
+    shift = abs(fmean - omean) / width
+    return bool(shift <= FORCED_MEAN_MAXSHIFT), float(shift)
 
 
 def _candidate_name(candidate):
@@ -918,7 +958,9 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
         # forced model (--fitmodelsync in mcvsdata_fill.py): use the model of a reference fit of
         # another sample (same cell) instead of the own selection. A reference double Gaussian is
         # imposed with its shape: second component A1*rA, sigma1*rs with rA, rs fixed ('doubletied').
-        # The forced fit is used if MIGRAD converged; otherwise the own selection is kept.
+        # The forced fit is used if MIGRAD converged, its background stays above BACKGROUND_MIN and
+        # its peak mean stays near that of the own selection (FORCED_MEAN_MAXSHIFT); otherwise the own
+        # selection is kept.
         forcemodel = gargs.get('forcemodel')
         if forcemodel is not None and fixedshape is None:
             forced = None
@@ -935,15 +977,30 @@ def count_peak_adaptive(hist, label, extrainfo, gargs, mode='subtract', return_m
                     _make_candidate('doubletied', fdeg, fitfunc, fitparamdict, fitobj, fitres),
                     fitrange, fitcenter, bkgxscale)
             # (a forced fit with a negative background component would count the full fit integral)
-            forced_ok = bool(forced['converged']) and not forced['bkg_negative']
+            # (and one whose peak moved away from the own selection fits the background, not the peak)
+            mean_ok, mean_shift = _forced_mean_check(forced, best_signal, fitrange)
+            code = ''
+            if not forced['converged']:
+                code = 'notconverged'
+                reject = 'not converged (status {})'.format(forced['status'])
+            elif forced['bkg_negative']:
+                code = 'bkgnegative'
+                reject = 'negative background (minimum {:.3g})'.format(forced['bkg_min'])
+            elif not mean_ok:
+                code = 'meanshift'
+                reject = 'peak mean {:.4f} moved {:.3g} widths from the own selection'.format(
+                    _peak_mean_and_core(forced)[0], mean_shift)
+            else:
+                reject = None
+            forced_ok = reject is None
             print('Adaptive signal fit forced to {}: {}'.format(
                 _candidate_name(forced), 'used' if forced_ok else
-                '{}, keeping {}'.format('negative background (minimum {:.3g})'.format(forced['bkg_min'])
-                                        if forced['bkg_negative'] else 'not converged (status {})'.format(forced['status']),
-                                        _candidate_name(best_signal))))
+                '{}, keeping {}'.format(reject, _candidate_name(best_signal))))
             if record is not None:
                 record.update({'forced_model': forcemodel['model'], 'forced_bkgdeg': fdeg,
                                'forced_fallback': int(not forced_ok),
+                               'forced_meanshift': mean_shift,
+                               'forced_reject': code,
                                'free_model': best_signal['model'],
                                'free_bkgdeg': best_signal['background_degree']})
             if forced_ok:
