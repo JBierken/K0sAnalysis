@@ -101,18 +101,18 @@ if __name__=='__main__':
                 'Muon_Run2022D-22Sep2023-v1'
             ],
             'Run2022postEE': [
-                '_Run2022E-22Sep2023-v1',
-                '_Run2022F-22Sep2023-v2',
-                '_Run2022G-22Sep2023-v1'
+                '*_Run2022E-22Sep2023-v1',
+                '*_Run2022F-22Sep2023-v2',
+                '*_Run2022G-22Sep2023-v1'
             ],
             'Run2022combined': [
                 'DoubleMuon_Run2022B-22Sep2023-v1',
                 'DoubleMuon_Run2022C-22Sep2023-v1',
                 'Muon_Run2022C-22Sep2023-v1',
                 'Muon_Run2022D-22Sep2023-v1',
-                '_Run2022E-22Sep2023-v1',
-                '_Run2022F-22Sep2023-v2',
-                '_Run2022G-22Sep2023-v1'
+                '*_Run2022E-22Sep2023-v1',
+                '*_Run2022F-22Sep2023-v2',
+                '*_Run2022G-22Sep2023-v1'
             ],
             'Run2023preBPix': [
                 'Muon0_Run2023B-22Sep2023-v1',

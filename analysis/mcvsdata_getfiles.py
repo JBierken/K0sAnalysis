@@ -121,9 +121,15 @@ def getfiles_run3( filedir, includelist ):
     
     datadirdict['2022postEE']       = 'Run2022postEE'
     
-    datadirdict['2022postEEE']      = '_Run2022E-22Sep2023-v1'
-    datadirdict['2022postEEF']      = '_Run2022F-22Sep2023-v2'
-    datadirdict['2022postEEG']      = '_Run2022G-22Sep2023-v1'
+    # ntuples v3 name these 'Muon_Run2022E-...'; production (v1/v2) has '_Run2022E-...'
+    # (double slash in the old samplelist), so fall back to that if the new folder is not there
+    for era, dirname in [('2022postEEE', 'Run2022E-22Sep2023-v1'),
+                         ('2022postEEF', 'Run2022F-22Sep2023-v2'),
+                         ('2022postEEG', 'Run2022G-22Sep2023-v1')]:
+        datadirdict[era]            = 'Muon_' + dirname
+        if not os.path.isdir(os.path.join(filedir, datadirdict[era])) \
+           and os.path.isdir(os.path.join(filedir, '_' + dirname)):
+            datadirdict[era]        = '_' + dirname
 
     datadirdict['2022']             = 'Run2022'
     datadirdict['2022combined']     = 'Run2022combined'
